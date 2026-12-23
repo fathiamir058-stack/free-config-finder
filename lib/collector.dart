@@ -2,31 +2,46 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 class ConfigCollector {
-  // لیست منابع عمومی و معتبر در گیت‌هاب که روزانه آپدیت می‌شوند
+  // استفاده از CDNهای جهانی (jsDelivr / Fastly) و آینه‌های باز که بدون فیلترشکن در ایران در دسترس هستند
   static final List<String> _sources = [
-    'https://raw.githubusercontent.com/barry-far/V2ray-Config/main/All_Configs_Sub.txt',
-    'https://raw.githubusercontent.com/yebekhe/TVC/main/subscriptions/xray/normal/mix',
-    'https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt',
-    'https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/All_Configs_Sub.txt',
+    // منابع از طریق شبکه جهانی jsDelivr (باز و پرسرعت در ایران)
+    'https://cdn.jsdelivr.net/gh/barry-far/V2ray-Config@main/All_Configs_Sub.txt',
+    'https://fastly.jsdelivr.net/gh/barry-far/V2ray-Config@main/Sub1.txt',
+    'https://fastly.jsdelivr.net/gh/barry-far/V2ray-Config@main/Sub2.txt',
+    'https://cdn.jsdelivr.net/gh/yebekhe/TVC@main/subscriptions/xray/normal/mix',
+    'https://fastly.jsdelivr.net/gh/yebekhe/TVC@main/subscriptions/xray/base64/mix',
+    'https://cdn.jsdelivr.net/gh/mahdibland/V2RayAggregator@master/sub/sub_merge.txt',
+    'https://fastly.jsdelivr.net/gh/mahdibland/V2RayAggregator@master/Eternity',
+    'https://cdn.jsdelivr.net/gh/Epodonios/v2ray-configs@main/All_Configs_Sub.txt',
+    'https://fastly.jsdelivr.net/gh/mfuu/v2ray@master/v2ray',
+    'https://cdn.jsdelivr.net/gh/peasoft/NoMoreWalls@master/list.txt',
+    'https://fastly.jsdelivr.net/gh/aiboboxx/v2rayfree@main/v2',
+    'https://cdn.jsdelivr.net/gh/Pawdroid/Free-servers@main/sub',
   ];
 
-  // متد اصلی برای جمع‌آوری، رمزگشایی و حذف موارد تکراری
+  // متد اصلی برای جمع‌آوری همزمان، رمزگشایی و حذف موارد تکراری
   static Future<List<String>> fetchAllConfigs() async {
     final Set<String> uniqueConfigs = {};
 
-    for (String url in _sources) {
+    // ارسال درخواست به تمام منابع به صورت موازی برای سرعت بسیار بالا
+    await Future.wait(_sources.map((url) async {
       try {
-        final response = await http
-            .get(Uri.parse(url))
-            .timeout(const Duration(seconds: 10));
+        final response = await http.get(
+          Uri.parse(url),
+          headers: {
+            'User-Agent':
+                'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+          },
+        ).timeout(const Duration(seconds: 12));
 
         if (response.statusCode == 200) {
           String rawData = response.body.trim();
 
-          // اگر محتوا به صورت Base64 کدگذاری شده باشد، آن را باز می‌کنیم
+          // اگر محتوا به صورت Base64 کدگذاری شده باشد، آن را رمزگشایی می‌کنیم
           if (!rawData.contains('://')) {
             try {
-              rawData = utf8.decode(base64.decode(rawData));
+              final normalized = base64.normalize(rawData.replaceAll(RegExp(r'\s+'), ''));
+              rawData = utf8.decode(base64.decode(normalized));
             } catch (_) {}
           }
 
@@ -42,11 +57,10 @@ class ConfigCollector {
             }
           }
         }
-      } catch (e) {
-        // اگر یکی از منابع موقتاً در دسترس نبود، برنامه متوقف نمی‌شود و سراغ بعدی می‌رود
-        continue;
+      } catch (_) {
+        // اگر یکی از منابع پاسخ نداد، بقیه منابع کار خود را ادامه می‌دهند
       }
-    }
+    }));
 
     return uniqueConfigs.toList();
   }
