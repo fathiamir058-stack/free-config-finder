@@ -7,7 +7,8 @@ class TestedConfig {
   final String protocol;
   final String remark;
   final int avgPingMs;
-  final int jitterMs; // میزان نوسان پینگ (هرچه کمتر، پایدارتر)
+  final int jitterMs;
+  final bool tlsVerified;
 
   TestedConfig({
     required this.rawConfig,
@@ -15,11 +16,38 @@ class TestedConfig {
     required this.remark,
     required this.avgPingMs,
     required this.jitterMs,
+    required this.tlsVerified,
   });
 }
 
+class _ParsedServer {
+  final String host;
+  final int port;
+  final String protocol;
+  final String remark;
+  final String sni;
+  final bool hasTls;
+
+  _ParsedServer({
+    required this.host,
+    required this.port,
+    required this.protocol,
+    required this.remark,
+    required this.sni,
+    required this.hasTls,
+  });
+}
+
+class _StabilityResult {
+  final int avg;
+  final int jitter;
+  final bool tlsOk;
+
+  _StabilityResult(this.avg, this.jitter, this.tlsOk);
+}
+
 class ConfigTester {
-  static Map<String, dynamic>? _parseConfig(String link) {
+  static _ParsedServer? _parseConfig(String link) {
     try {
       final protocol = link.split('://').first.toUpperCase();
 
@@ -30,8 +58,17 @@ class ConfigTester {
         final host = jsonMap['add']?.toString() ?? '';
         final port = int.tryParse(jsonMap['port']?.toString() ?? '') ?? 0;
         final remark = jsonMap['ps']?.toString() ?? 'VMess Server';
+        final tls = jsonMap['tls']?.toString() == 'tls';
+        final sni = jsonMap['sni']?.toString() ?? host;
         if (host.isNotEmpty && port > 0) {
-          return {'host': host, 'port': port, 'protocol': protocol, 'remark': remark};
+          return _ParsedServer(
+            host: host,
+            port: port,
+            protocol: protocol,
+            remark: remark,
+            sni: sni.isNotEmpty ? sni : host,
+            hasTls: tls,
+          );
         }
       } else {
         final uri = Uri.parse(link);
@@ -40,8 +77,18 @@ class ConfigTester {
         final remark = uri.fragment.isNotEmpty
             ? Uri.decodeComponent(uri.fragment)
             : '$protocol Server';
+        final security = uri.queryParameters['security'] ?? '';
+        final sni = uri.queryParameters['sni'] ?? host;
+        final hasTls = security == 'tls' || security == 'reality' || protocol == 'TROJAN';
         if (host.isNotEmpty && port > 0) {
-          return {'host': host, 'port': port, 'protocol': protocol, 'remark': remark};
+          return _ParsedServer(
+            host: host,
+            port: port,
+            protocol: protocol,
+            remark: remark,
+            sni: sni.isNotEmpty ? sni : host,
+            hasTls: hasTls,
+          );
         }
       }
     } catch (_) {}
@@ -64,28 +111,47 @@ class ConfigTester {
     }
   }
 
-  // تست پایداری ۳ مرحله‌ای: اگر حتی یکی از ۳ تست خطا بدهد یا نوسان شدید باشد، سرور رد می‌شود
-  static Future?> _measureStability(String host, int port) async {
-    // تست اول (اگر همین اول قطع بود، سریع رد شود)
-    final p1 = await _singleTcpPing(host, port);
+  // تست واقعی دست‌دهی رمزنگاری (TLS Handshake) برای اطمینان از عبور از فیلترینگ
+  static Future<bool> _verifyTlsHandshake(String host, int port, String sni) async {
+    try {
+      final socket = await SecureSocket.connect(
+        host,
+        port,
+        host: sni,
+        onBadCertificate: (_) => true,
+        timeout: const Duration(milliseconds: 2500),
+      );
+      socket.destroy();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<_StabilityResult?> _measureStability(_ParsedServer server) async {
+    final p1 = await _singleTcpPing(server.host, server.port);
     if (p1 <= 0) return null;
 
     await Future.delayed(const Duration(milliseconds: 200));
-    final p2 = await _singleTcpPing(host, port);
+    final p2 = await _singleTcpPing(server.host, server.port);
     if (p2 <= 0) return null;
 
     await Future.delayed(const Duration(milliseconds: 200));
-    final p3 = await _singleTcpPing(host, port);
+    final p3 = await _singleTcpPing(server.host, server.port);
     if (p3 <= 0) return null;
 
     final pings = [p1, p2, p3]..sort();
     final avg = ((p1 + p2 + p3) / 3).round();
-    final jitter = pings.last - pings.first; // اختلاف بیشترین و کمترین پینگ
+    final jitter = pings.last - pings.first;
 
-    // اگر نوسان بیشتر از ۴۰۰ میلی‌ثانیه باشد، سرور ناپایدار است و حذف می‌شود
     if (jitter > 400) return null;
 
-    return {'avg': avg, 'jitter': jitter};
+    bool tlsOk = false;
+    if (server.hasTls) {
+      tlsOk = await _verifyTlsHandshake(server.host, server.port, server.sni);
+    }
+
+    return _StabilityResult(avg, jitter, tlsOk);
   }
 
   static Future<List<TestedConfig>> testConfigs(
@@ -95,7 +161,6 @@ class ConfigTester {
   }) async {
     final List<TestedConfig> stableList = [];
 
-    // اولویت دادن به VLESS و Trojan در لیست تست
     final prioritized = [
       ...rawConfigs.where((c) => c.startsWith('vless://') || c.startsWith('trojan://')),
       ...rawConfigs.where((c) => !c.startsWith('vless://') && !c.startsWith('trojan://')),
@@ -112,16 +177,17 @@ class ConfigTester {
       );
 
       await Future.wait(batch.map((config) async {
-        final info = _parseConfig(config);
-        if (info != null) {
-          final stability = await _measureStability(info['host'], info['port']);
+        final server = _parseConfig(config);
+        if (server != null) {
+          final stability = await _measureStability(server);
           if (stability != null) {
             stableList.add(TestedConfig(
               rawConfig: config,
-              protocol: info['protocol'],
-              remark: info['remark'],
-              avgPingMs: stability['avg']!,
-              jitterMs: stability['jitter']!,
+              protocol: server.protocol,
+              remark: server.remark,
+              avgPingMs: stability.avg,
+              jitterMs: stability.jitter,
+              tlsVerified: stability.tlsOk,
             ));
           }
         }
@@ -130,8 +196,14 @@ class ConfigTester {
       }));
     }
 
-    // مرتب‌سازی هوشمند بر اساس ترکیب میانگین پینگ + نوسان (پایدارترین و سریع‌ترین‌ها در صدر)
-    stableList.sort((a, b) => (a.avgPingMs + a.jitterMs).compareTo(b.avgPingMs + b.jitterMs));
+    // اولویت اول: سرورهایی که TLS واقعی را با موفقیت رد کرده‌اند، سپس کمترین پینگ و نوسان
+    stableList.sort((a, b) {
+      if (a.tlsVerified != b.tlsVerified) {
+        return a.tlsVerified ? -1 : 1;
+      }
+      return (a.avgPingMs + a.jitterMs).compareTo(b.avgPingMs + b.jitterMs);
+    });
+
     return stableList;
   }
 }
