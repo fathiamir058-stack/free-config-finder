@@ -111,19 +111,28 @@ class ConfigTester {
     }
   }
 
-  // تست واقعی دست‌دهی رمزنگاری (TLS Handshake) برای اطمینان از عبور از فیلترینگ
+  // تست واقعی دست‌دهی رمزنگاری TLS همراه با ارسال SNI استاندارد
   static Future<bool> _verifyTlsHandshake(String host, int port, String sni) async {
+    Socket? rawSocket;
+    SecureSocket? secureSocket;
     try {
-      final socket = await SecureSocket.connect(
+      rawSocket = await Socket.connect(
         host,
         port,
+        timeout: const Duration(milliseconds: 2000),
+      );
+      secureSocket = await SecureSocket.secure(
+        rawSocket,
         host: sni,
         onBadCertificate: (_) => true,
-        timeout: const Duration(milliseconds: 2500),
-      );
-      socket.destroy();
+      ).timeout(const Duration(milliseconds: 2500));
+      secureSocket.destroy();
       return true;
     } catch (_) {
+      try {
+        secureSocket?.destroy();
+        rawSocket?.destroy();
+      } catch (_) {}
       return false;
     }
   }
@@ -196,7 +205,6 @@ class ConfigTester {
       }));
     }
 
-    // اولویت اول: سرورهایی که TLS واقعی را با موفقیت رد کرده‌اند، سپس کمترین پینگ و نوسان
     stableList.sort((a, b) {
       if (a.tlsVerified != b.tlsVerified) {
         return a.tlsVerified ? -1 : 1;
