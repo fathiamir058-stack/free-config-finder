@@ -2,23 +2,23 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-// مدل داده برای نگهداری هر کانفیگ همراه با پینگ و نام نمایشی آن
 class TestedConfig {
   final String rawConfig;
   final String protocol;
   final String remark;
-  final int pingMs;
+  final int avgPingMs;
+  final int jitterMs; // میزان نوسان پینگ (هرچه کمتر، پایدارتر)
 
   TestedConfig({
     required this.rawConfig,
     required this.protocol,
     required this.remark,
-    required this.pingMs,
+    required this.avgPingMs,
+    required this.jitterMs,
   });
 }
 
 class ConfigTester {
-  // استخراج آدرس سرور (Host)، پورت (Port) و نام کانفیگ (Remark) از لینک‌ها
   static Map<String, dynamic>? _parseConfig(String link) {
     try {
       final protocol = link.split('://').first.toUpperCase();
@@ -34,7 +34,6 @@ class ConfigTester {
           return {'host': host, 'port': port, 'protocol': protocol, 'remark': remark};
         }
       } else {
-        // پشتیبانی از vless، trojan و ss
         final uri = Uri.parse(link);
         final host = uri.host;
         final port = uri.port;
@@ -49,34 +48,62 @@ class ConfigTester {
     return null;
   }
 
-  // تست پینگ واقعی TCP روی اینترنت گوشی کاربر
-  static Future<int> _measurePing(String host, int port) async {
+  static Future<int> _singleTcpPing(String host, int port) async {
     final stopwatch = Stopwatch()..start();
     try {
       final socket = await Socket.connect(
         host,
         port,
-        timeout: const Duration(milliseconds: 2500), // حداکثر ۲.۵ ثانیه صبر برای پاسخ
+        timeout: const Duration(milliseconds: 2000),
       );
       stopwatch.stop();
       socket.destroy();
       return stopwatch.elapsedMilliseconds;
     } catch (_) {
-      return -1; // یعنی سرور قطع یا مسدود است
+      return -1;
     }
   }
 
-  // تست همزمان کانفیگ‌ها به صورت دسته‌ای (Batch) برای سرعت بالا و جلوگیری از هنگ گوشی
+  // تست پایداری ۳ مرحله‌ای: اگر حتی یکی از ۳ تست خطا بدهد یا نوسان شدید باشد، سرور رد می‌شود
+  static Future?> _measureStability(String host, int port) async {
+    // تست اول (اگر همین اول قطع بود، سریع رد شود)
+    final p1 = await _singleTcpPing(host, port);
+    if (p1 <= 0) return null;
+
+    await Future.delayed(const Duration(milliseconds: 200));
+    final p2 = await _singleTcpPing(host, port);
+    if (p2 <= 0) return null;
+
+    await Future.delayed(const Duration(milliseconds: 200));
+    final p3 = await _singleTcpPing(host, port);
+    if (p3 <= 0) return null;
+
+    final pings = [p1, p2, p3]..sort();
+    final avg = ((p1 + p2 + p3) / 3).round();
+    final jitter = pings.last - pings.first; // اختلاف بیشترین و کمترین پینگ
+
+    // اگر نوسان بیشتر از ۴۰۰ میلی‌ثانیه باشد، سرور ناپایدار است و حذف می‌شود
+    if (jitter > 400) return null;
+
+    return {'avg': avg, 'jitter': jitter};
+  }
+
   static Future<List<TestedConfig>> testConfigs(
     List<String> rawConfigs, {
-    required Function(int checked, int total, int working) onProgress,
-    int maxToTest = 120, // تست تا ۱۲۰ کانفیگ برای سرعت و دقت بهینه
+    required Function(int checked, int total, int stable) onProgress,
+    int maxToTest = 160,
   }) async {
-    final List<TestedConfig> workingList = [];
-    final targets = rawConfigs.take(maxToTest).toList();
+    final List<TestedConfig> stableList = [];
+
+    // اولویت دادن به VLESS و Trojan در لیست تست
+    final prioritized = [
+      ...rawConfigs.where((c) => c.startsWith('vless://') || c.startsWith('trojan://')),
+      ...rawConfigs.where((c) => !c.startsWith('vless://') && !c.startsWith('trojan://')),
+    ];
+
+    final targets = prioritized.take(maxToTest).toList();
     int checkedCount = 0;
 
-    // تست ۲۰ سرور به صورت همزمان در هر موج
     const int batchSize = 20;
     for (int i = 0; i < targets.length; i += batchSize) {
       final batch = targets.sublist(
@@ -87,23 +114,24 @@ class ConfigTester {
       await Future.wait(batch.map((config) async {
         final info = _parseConfig(config);
         if (info != null) {
-          final ping = await _measurePing(info['host'], info['port']);
-          if (ping > 0) {
-            workingList.add(TestedConfig(
+          final stability = await _measureStability(info['host'], info['port']);
+          if (stability != null) {
+            stableList.add(TestedConfig(
               rawConfig: config,
               protocol: info['protocol'],
               remark: info['remark'],
-              pingMs: ping,
+              avgPingMs: stability['avg']!,
+              jitterMs: stability['jitter']!,
             ));
           }
         }
         checkedCount++;
-        onProgress(checkedCount, targets.length, workingList.length);
+        onProgress(checkedCount, targets.length, stableList.length);
       }));
     }
 
-    // مرتب‌سازی از کمترین پینگ (سریع‌ترین) به بیشترین پینگ
-    workingList.sort((a, b) => a.pingMs.compareTo(b.pingMs));
-    return workingList;
+    // مرتب‌سازی هوشمند بر اساس ترکیب میانگین پینگ + نوسان (پایدارترین و سریع‌ترین‌ها در صدر)
+    stableList.sort((a, b) => (a.avgPingMs + a.jitterMs).compareTo(b.avgPingMs + b.jitterMs));
+    return stableList;
   }
 }
