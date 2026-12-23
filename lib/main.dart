@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'collector.dart';
+import 'tester.dart';
 
 void main() {
   runApp(const MyApp());
@@ -29,25 +30,53 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  List<String> _configs = [];
-  bool _isLoading = false;
-  String _statusText = 'برای دریافت جدیدترین کانفیگ‌ها دکمه زیر را بزنید';
+  List<TestedConfig> _workingConfigs = [];
+  bool _isWorking = false;
+  double _progress = 0.0;
+  String _statusText = 'برای شکار و تست سرعت سرورها دکمه زیر را بزنید';
 
-  Future<void> _startCollecting() async {
+  Future<void> _startScanAndTest() async {
     setState(() {
-      _isLoading = true;
-      _statusText = 'در حال جستجو در منابع اینترنتی...';
-      _configs = [];
+      _isWorking = true;
+      _progress = 0.0;
+      _workingConfigs = [];
+      _statusText = 'مرحله ۱: در حال جمع‌آوری کانفیگ‌ها از منابع...';
     });
 
-    final results = await ConfigCollector.fetchAllConfigs();
+    final rawConfigs = await ConfigCollector.fetchAllConfigs();
+
+    if (rawConfigs.isEmpty) {
+      setState(() {
+        _isWorking = false;
+        _statusText = 'کانفیگی پیدا نشد! وضعیت اینترنت را بررسی کنید.';
+      });
+      return;
+    }
 
     setState(() {
-      _configs = results;
-      _isLoading = false;
-      _statusText = results.isEmpty
-          ? 'کانفیگی پیدا نشد! وضعیت اینترنت را بررسی کنید.'
-          : '${results.length} کانفیگ یکتا شکار شد!';
+      _statusText =
+          '${rawConfigs.length} کانفیگ پیدا شد. در حال تست پینگ روی اینترنت شما...';
+    });
+
+    final tested = await ConfigTester.testConfigs(
+      rawConfigs,
+      onProgress: (checked, total, working) {
+        if (!mounted) return;
+        setState(() {
+          _progress = checked / total;
+          _statusText =
+              'تست شده: $checked از $total  |  سرورهای سالم: $working';
+        });
+      },
+    );
+
+    setState(() {
+      _workingConfigs = tested;
+      _isWorking = false;
+      _progress = 1.0;
+      _statusText = tested.isEmpty
+          ? 'هیچ سرور سالمی روی اینترنت فعلی پاسخ نداد.'
+          : '${tested.length} سرور سالم و سریع آماده استفاده است!';
     });
   }
 
@@ -62,27 +91,33 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Color _getPingColor(int ping) {
+    if (ping < 300) return Colors.greenAccent;
+    if (ping < 700) return Colors.amberAccent;
+    return Colors.orangeAccent;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Config Finder v2.0'),
+        title: const Text('Config Finder v3.0'),
         backgroundColor: const Color(0xFF1E1E1E),
         actions: [
-          if (_configs.isNotEmpty)
+          if (_workingConfigs.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.copy_all, color: Colors.greenAccent),
-              tooltip: 'کپی کل لیست',
+              tooltip: 'کپی کل سرورهای سالم',
               onPressed: () => _copyToClipboard(
-                _configs.join('\n'),
-                'تمام ${_configs.length} کانفیگ در کلیپ‌بورد کپی شد!',
+                _workingConfigs.map((e) => e.rawConfig).join('\n'),
+                'تمام ${_workingConfigs.length} سرور سالم در کلیپ‌بورد کپی شد!',
               ),
             ),
         ],
       ),
       body: Column(
         children: [
-          // بخش کنترل و دکمه جستجو
+          // پنل وضعیت و دکمه اسکن
           Container(
             padding: const EdgeInsets.all(16),
             color: const Color(0xFF1A1A1A),
@@ -90,24 +125,27 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Text(
                   _statusText,
-                  style: const TextStyle(fontSize: 15, color: Colors.white70),
+                  style: const TextStyle(fontSize: 14, color: Colors.white),
                   textDirection: TextDirection.rtl,
+                  textAlign: TextAlign.center,
                 ),
+                if (_isWorking) ...[
+                  const SizedBox(height: 10),
+                  LinearProgressIndicator(
+                    value: _progress > 0 ? _progress : null,
+                    backgroundColor: Colors.white12,
+                    color: Colors.tealAccent,
+                  ),
+                ],
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
                   height: 48,
                   child: ElevatedButton.icon(
-                    onPressed: _isLoading ? null : _startCollecting,
-                    icon: _isLoading
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.radar),
+                    onPressed: _isWorking ? null : _startScanAndTest,
+                    icon: const Icon(Icons.speed),
                     label: Text(
-                      _isLoading ? 'در حال جستجو...' : 'شروع جستجو و جمع‌آوری',
+                      _isWorking ? 'در حال اسکن و تست پینگ...' : 'شروع شکار و تست سرعت',
                       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
@@ -120,39 +158,49 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // بخش نمایش لیست کانفیگ‌ها
+          // لیست سرورهای سالم و مرتب‌شده بر اساس سرعت
           Expanded(
             child: ListView.builder(
-              itemCount: _configs.length,
+              itemCount: _workingConfigs.length,
               itemBuilder: (context, index) {
-                final config = _configs[index];
-                final protocol = config.split('://').first.toUpperCase();
+                final item = _workingConfigs[index];
+                final pingColor = _getPingColor(item.pingMs);
+
                 return Card(
                   color: const Color(0xFF1E1E1E),
                   margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                   child: ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: Colors.teal.withOpacity(0.2),
+                    leading: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: pingColor.withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: pingColor.withOpacity(0.5)),
+                      ),
                       child: Text(
-                        protocol.substring(0, 2),
-                        style: const TextStyle(color: Colors.tealAccent, fontSize: 12),
+                        '${item.pingMs} ms',
+                        style: TextStyle(
+                          color: pingColor,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
                       ),
                     ),
                     title: Text(
-                      '$protocol  #${index + 1}',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    subtitle: Text(
-                      config,
+                      item.remark,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      '${item.protocol}  •  رتبه #${index + 1}',
                       style: const TextStyle(color: Colors.white54, fontSize: 12),
                     ),
                     trailing: IconButton(
                       icon: const Icon(Icons.copy, color: Colors.white70),
                       onPressed: () => _copyToClipboard(
-                        config,
-                        'کانفیگ شماره ${index + 1} کپی شد!',
+                        item.rawConfig,
+                        'کانفیگ "${item.remark}" کپی شد!',
                       ),
                     ),
                   ),
