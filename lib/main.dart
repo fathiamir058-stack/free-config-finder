@@ -30,17 +30,27 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  List<TestedConfig> _workingConfigs = [];
+  List<TestedConfig> _allStableConfigs = [];
+  String _selectedProtocol = 'ALL';
   bool _isWorking = false;
   double _progress = 0.0;
-  String _statusText = 'برای شکار و تست سرعت سرورها دکمه زیر را بزنید';
+  String _statusText = 'آماده شکار، اسکن امنیتی و تست پایداری ۳ مرحله‌ای';
+  String _securityReport = '';
+
+  List<TestedConfig> get _filteredConfigs {
+    if (_selectedProtocol == 'ALL') return _allStableConfigs;
+    return _allStableConfigs
+        .where((c) => c.protocol == _selectedProtocol)
+        .toList();
+  }
 
   Future<void> _startScanAndTest() async {
     setState(() {
       _isWorking = true;
       _progress = 0.0;
-      _workingConfigs = [];
-      _statusText = 'مرحله ۱: در حال جمع‌آوری کانفیگ‌ها از منابع...';
+      _allStableConfigs = [];
+      _securityReport = '';
+      _statusText = 'مرحله ۱: جستجو در ۲۵+ منبع و اسکن امنیتی...';
     });
 
     final rawConfigs = await ConfigCollector.fetchAllConfigs();
@@ -54,29 +64,29 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     setState(() {
-      _statusText =
-          '${rawConfigs.length} کانفیگ پیدا شد. در حال تست پینگ روی اینترنت شما...';
+      _securityReport =
+          'اسکن امنیتی: ${rawConfigs.length} سالم  |  ${ConfigCollector.blockedBySecurity} مشکوک/خراب مسدود شد';
+      _statusText = 'مرحله ۲: تست پایداری ۳ مرحله‌ای روی اینترنت شما...';
     });
 
     final tested = await ConfigTester.testConfigs(
       rawConfigs,
-      onProgress: (checked, total, working) {
+      onProgress: (checked, total, stable) {
         if (!mounted) return;
         setState(() {
           _progress = checked / total;
-          _statusText =
-              'تست شده: $checked از $total  |  سرورهای سالم: $working';
+          _statusText = 'بررسی شده: $checked از $total  |  سرورهای پایدار: $stable';
         });
       },
     );
 
     setState(() {
-      _workingConfigs = tested;
+      _allStableConfigs = tested;
       _isWorking = false;
       _progress = 1.0;
       _statusText = tested.isEmpty
-          ? 'هیچ سرور سالمی روی اینترنت فعلی پاسخ نداد.'
-          : '${tested.length} سرور سالم و سریع آماده استفاده است!';
+          ? 'سروری با پایداری بالا روی این اینترنت پاسخ نداد.'
+          : '${tested.length} سرور فوق‌العاده پایدار آماده استفاده است!';
     });
   }
 
@@ -93,33 +103,44 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Color _getPingColor(int ping) {
     if (ping < 300) return Colors.greenAccent;
-    if (ping < 700) return Colors.amberAccent;
+    if (ping < 650) return Colors.amberAccent;
     return Colors.orangeAccent;
   }
 
   @override
   Widget build(BuildContext context) {
+    final visibleList = _filteredConfigs;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Config Finder v3.0'),
+        title: const Text('Config Finder v4.0 Pro'),
         backgroundColor: const Color(0xFF1E1E1E),
         actions: [
-          if (_workingConfigs.isNotEmpty)
+          if (visibleList.isNotEmpty) ...[
+            TextButton.icon(
+              onPressed: () {
+                final top5 = visibleList.take(5).map((e) => e.rawConfig).join('\n');
+                _copyToClipboard(top5, '۵ سرور برتر و پایدارتر کپی شد!');
+              },
+              icon: const Icon(Icons.bolt, color: Colors.amberAccent, size: 18),
+              label: const Text('کپی ۵ برتر', style: TextStyle(color: Colors.amberAccent)),
+            ),
             IconButton(
               icon: const Icon(Icons.copy_all, color: Colors.greenAccent),
-              tooltip: 'کپی کل سرورهای سالم',
+              tooltip: 'کپی کل لیست فعلی',
               onPressed: () => _copyToClipboard(
-                _workingConfigs.map((e) => e.rawConfig).join('\n'),
-                'تمام ${_workingConfigs.length} سرور سالم در کلیپ‌بورد کپی شد!',
+                visibleList.map((e) => e.rawConfig).join('\n'),
+                'تمام ${visibleList.length} سرور کپی شد!',
               ),
             ),
+          ]
         ],
       ),
       body: Column(
         children: [
-          // پنل وضعیت و دکمه اسکن
+          // پنل کنترل و گزارش امنیت
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             color: const Color(0xFF1A1A1A),
             child: Column(
               children: [
@@ -129,6 +150,21 @@ class _HomeScreenState extends State<HomeScreen> {
                   textDirection: TextDirection.rtl,
                   textAlign: TextAlign.center,
                 ),
+                if (_securityReport.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.verified_user, color: Colors.tealAccent, size: 15),
+                      const SizedBox(width: 5),
+                      Text(
+                        _securityReport,
+                        style: const TextStyle(fontSize: 12, color: Colors.tealAccent),
+                        textDirection: TextDirection.rtl,
+                      ),
+                    ],
+                  ),
+                ],
                 if (_isWorking) ...[
                   const SizedBox(height: 10),
                   LinearProgressIndicator(
@@ -140,13 +176,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
-                  height: 48,
+                  height: 46,
                   child: ElevatedButton.icon(
                     onPressed: _isWorking ? null : _startScanAndTest,
-                    icon: const Icon(Icons.speed),
+                    icon: const Icon(Icons.security),
                     label: Text(
-                      _isWorking ? 'در حال اسکن و تست پینگ...' : 'شروع شکار و تست سرعت',
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      _isWorking ? 'در حال اسکن امنیتی و تست پایداری...' : 'شروع شکار و اسکن پایداری',
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.teal,
@@ -158,13 +194,43 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // لیست سرورهای سالم و مرتب‌شده بر اساس سرعت
+          // نوار فیلتر پروتکل‌ها
+          if (_allStableConfigs.isNotEmpty)
+            Container(
+              height: 46,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              color: const Color(0xFF161616),
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: ['ALL', 'VLESS', 'TROJAN', 'VMESS', 'SS'].map((proto) {
+                  final isSelected = _selectedProtocol == proto;
+                  final count = proto == 'ALL'
+                      ? _allStableConfigs.length
+                      : _allStableConfigs.where((c) => c.protocol == proto).length;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: ChoiceChip(
+                      label: Text('$proto ($count)', style: const TextStyle(fontSize: 12)),
+                      selected: isSelected,
+                      selectedColor: Colors.teal,
+                      onSelected: (_) {
+                        setState(() {
+                          _selectedProtocol = proto;
+                        });
+                      },
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+
+          // لیست سرورهای پایدار
           Expanded(
             child: ListView.builder(
-              itemCount: _workingConfigs.length,
+              itemCount: visibleList.length,
               itemBuilder: (context, index) {
-                final item = _workingConfigs[index];
-                final pingColor = _getPingColor(item.pingMs);
+                final item = visibleList[index];
+                final pingColor = _getPingColor(item.avgPingMs);
 
                 return Card(
                   color: const Color(0xFF1E1E1E),
@@ -177,13 +243,22 @@ class _HomeScreenState extends State<HomeScreen> {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: pingColor.withOpacity(0.5)),
                       ),
-                      child: Text(
-                        '${item.pingMs} ms',
-                        style: TextStyle(
-                          color: pingColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${item.avgPingMs} ms',
+                            style: TextStyle(
+                              color: pingColor,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                          Text(
+                            '±${item.jitterMs}',
+                            style: const TextStyle(color: Colors.white54, fontSize: 10),
+                          ),
+                        ],
                       ),
                     ),
                     title: Text(
@@ -193,7 +268,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                     ),
                     subtitle: Text(
-                      '${item.protocol}  •  رتبه #${index + 1}',
+                      '${item.protocol}  •  رتبه #${index + 1}  •  نوسان ${item.jitterMs}ms',
                       style: const TextStyle(color: Colors.white54, fontSize: 12),
                     ),
                     trailing: IconButton(
