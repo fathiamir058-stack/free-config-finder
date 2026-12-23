@@ -52,7 +52,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _progress = 0.0;
       _warpConfigs = [];
       _securityReport = '';
-      _statusText = 'در حال اتصال به کلودفلر برای ساخت کلید اختصاصی...';
+      _statusText = 'در حال اسکن آی‌پی تمیز و ساخت کلید اختصاصی...';
     });
 
     final results = await WarpGenerator.generateDedicatedWarpConfigs(
@@ -69,8 +69,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _isWorking = false;
       _progress = 1.0;
       _statusText = results.isEmpty
-          ? 'خطا در ارتباط با کلودفلر! وضعیت نت یا فیلترشکن را چک کنید.'
-          : '${results.length} کانفیگ ۱۰۰٪ اختصاصی WARP با آی‌پی تمیز ساخته شد!';
+          ? 'ارتباط با کلودفلر برقرار نشد! دوباره تلاش کنید.'
+          : '${results.length} کانفیگ ۱۰۰٪ اختصاصی استاندارد (WireGuard) ساخته شد!';
     });
   }
 
@@ -143,16 +143,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Config Finder v5.0 Pro'),
+        title: const Text('Config Finder v5.0'),
         backgroundColor: const Color(0xFF1E1E1E),
         actions: [
           if (_warpConfigs.isNotEmpty)
             IconButton(
-              icon: const Icon(Icons.vpn_key, color: Colors.deepPurpleAccent),
+              icon: const Icon(Icons.vpn_key, color: Colors.purpleAccent),
               tooltip: 'کپی همه WARP های اختصاصی',
               onPressed: () => _copyToClipboard(
                 _warpConfigs.map((e) => e.warpUri).join('\n'),
-                'تمام ${_warpConfigs.length} کانفیگ اختصاصی WARP کپی شد!',
+                'تمام ${_warpConfigs.length} کانفیگ اختصاصی کپی شد!',
               ),
             ),
           if (visibleList.isNotEmpty) ...[
@@ -162,14 +162,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 _copyToClipboard(top5, '۵ سرور برتر و پایدارتر کپی شد!');
               },
               icon: const Icon(Icons.bolt, color: Colors.amberAccent, size: 18),
-              label: const Text('کپی ۵ برتر', style: TextStyle(color: Colors.amberAccent)),
+              label: const Text('۵ برتر', style: TextStyle(color: Colors.amberAccent)),
+            ),
+            IconButton(
+              icon: const Icon(Icons.copy_all, color: Colors.greenAccent),
+              tooltip: 'کپی همه موارد',
+              onPressed: () => _copyToClipboard(
+                visibleList.map((e) => e.rawConfig).join('\n'),
+                'تمام ${visibleList.length} سرور کپی شد!',
+              ),
             ),
           ]
         ],
       ),
       body: Column(
         children: [
-          // پنل کنترل دوگانه (اختصاصی + عمومی)
           Container(
             padding: const EdgeInsets.all(14),
             color: const Color(0xFF1A1A1A),
@@ -205,7 +212,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ],
                 const SizedBox(height: 12),
-                // دکمه اول: ساخت کانفیگ اختصاصی WARP
                 SizedBox(
                   width: double.infinity,
                   height: 44,
@@ -213,8 +219,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPressed: _isWorking ? null : _generateDedicatedWarp,
                     icon: const Icon(Icons.auto_awesome),
                     label: const Text(
-                      'ساخت کانفیگ اختصاصی WARP + آی‌پی تمیز',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                      'ساخت کانفیگ اختصاصی WARP (بدون نیاز به VPN)',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.deepPurple,
@@ -223,7 +229,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                // دکمه دوم: شکار از منابع عمومی
                 SizedBox(
                   width: double.infinity,
                   height: 44,
@@ -232,7 +237,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     icon: const Icon(Icons.security),
                     label: const Text(
                       'شکار و اسکن سرورهای عمومی (VLESS / Trojan)',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.teal,
@@ -244,7 +249,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // نمایش کانفیگ‌های اختصاصی WARP در صورت ساخت
           if (_warpConfigs.isNotEmpty)
             Container(
               color: const Color(0xFF201A2B),
@@ -255,7 +259,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                     child: Text(
-                      'کانفیگ‌های ۱۰۰٪ اختصاصی شما (فقط برای این گوشی):',
+                      'کانفیگ‌های ۱۰۰٪ اختصاصی شما (قابل اجرا در V2RayNG و Hiddify):',
                       style: TextStyle(
                         color: Colors.purpleAccent,
                         fontWeight: FontWeight.bold,
@@ -280,7 +284,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             icon: const Icon(Icons.copy, color: Colors.purpleAccent),
                             onPressed: () => _copyToClipboard(
                               w.warpUri,
-                              'کانفیگ اختصاصی WARP کپی شد! در Hiddify پیست کنید.',
+                              'کانفیگ اختصاصی استاندارد کپی شد! در V2RayNG یا Hiddify پیست کنید.',
                             ),
                           ),
                         ),
@@ -289,7 +293,6 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
 
-          // نوار فیلتر پروتکل‌های عمومی
           if (_allStableConfigs.isNotEmpty)
             Container(
               height: 46,
@@ -319,7 +322,6 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
 
-          // لیست سرورهای عمومی پایدار
           Expanded(
             child: ListView.builder(
               itemCount: visibleList.length,
