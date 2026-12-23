@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'collector.dart';
 import 'tester.dart';
+import 'warp_generator.dart';
 
 void main() {
   runApp(const MyApp());
@@ -31,10 +32,11 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   List<TestedConfig> _allStableConfigs = [];
+  List<WarpConfigResult> _warpConfigs = [];
   String _selectedProtocol = 'ALL';
   bool _isWorking = false;
   double _progress = 0.0;
-  String _statusText = 'آماده شکار، اسکن امنیتی و تست پایداری ۳ مرحله‌ای';
+  String _statusText = 'آماده ساخت کانفیگ اختصاصی WARP یا اسکن منابع عمومی';
   String _securityReport = '';
 
   List<TestedConfig> get _filteredConfigs {
@@ -44,13 +46,41 @@ class _HomeScreenState extends State<HomeScreen> {
         .toList();
   }
 
+  Future<void> _generateDedicatedWarp() async {
+    setState(() {
+      _isWorking = true;
+      _progress = 0.0;
+      _warpConfigs = [];
+      _securityReport = '';
+      _statusText = 'در حال اتصال به کلودفلر برای ساخت کلید اختصاصی...';
+    });
+
+    final results = await WarpGenerator.generateDedicatedWarpConfigs(
+      onStatus: (msg) {
+        if (!mounted) return;
+        setState(() {
+          _statusText = msg;
+        });
+      },
+    );
+
+    setState(() {
+      _warpConfigs = results;
+      _isWorking = false;
+      _progress = 1.0;
+      _statusText = results.isEmpty
+          ? 'خطا در ارتباط با کلودفلر! وضعیت نت یا فیلترشکن را چک کنید.'
+          : '${results.length} کانفیگ ۱۰۰٪ اختصاصی WARP با آی‌پی تمیز ساخته شد!';
+    });
+  }
+
   Future<void> _startScanAndTest() async {
     setState(() {
       _isWorking = true;
       _progress = 0.0;
       _allStableConfigs = [];
       _securityReport = '';
-      _statusText = 'مرحله ۱: جستجو در ۲۵+ منبع و اسکن امنیتی...';
+      _statusText = 'مرحله ۱: جستجو در منابع و اسکن امنیتی...';
     });
 
     final rawConfigs = await ConfigCollector.fetchAllConfigs();
@@ -65,8 +95,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _securityReport =
-          'اسکن امنیتی: ${rawConfigs.length} سالم  |  ${ConfigCollector.blockedBySecurity} مشکوک/خراب مسدود شد';
-      _statusText = 'مرحله ۲: تست پایداری ۳ مرحله‌ای روی اینترنت شما...';
+          'اسکن امنیتی: ${rawConfigs.length} سالم  |  ${ConfigCollector.blockedBySecurity} مشکوک مسدود شد';
+      _statusText = 'مرحله ۲: تست پایداری ۳ مرحله‌ای و TLS روی اینترنت شما...';
     });
 
     final tested = await ConfigTester.testConfigs(
@@ -86,7 +116,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _progress = 1.0;
       _statusText = tested.isEmpty
           ? 'سروری با پایداری بالا روی این اینترنت پاسخ نداد.'
-          : '${tested.length} سرور فوق‌العاده پایدار آماده استفاده است!';
+          : '${tested.length} سرور عمومی پایدار آماده استفاده است!';
     });
   }
 
@@ -113,9 +143,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Config Finder v4.0 Pro'),
+        title: const Text('Config Finder v5.0 Pro'),
         backgroundColor: const Color(0xFF1E1E1E),
         actions: [
+          if (_warpConfigs.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.vpn_key, color: Colors.deepPurpleAccent),
+              tooltip: 'کپی همه WARP های اختصاصی',
+              onPressed: () => _copyToClipboard(
+                _warpConfigs.map((e) => e.warpUri).join('\n'),
+                'تمام ${_warpConfigs.length} کانفیگ اختصاصی WARP کپی شد!',
+              ),
+            ),
           if (visibleList.isNotEmpty) ...[
             TextButton.icon(
               onPressed: () {
@@ -125,20 +164,12 @@ class _HomeScreenState extends State<HomeScreen> {
               icon: const Icon(Icons.bolt, color: Colors.amberAccent, size: 18),
               label: const Text('کپی ۵ برتر', style: TextStyle(color: Colors.amberAccent)),
             ),
-            IconButton(
-              icon: const Icon(Icons.copy_all, color: Colors.greenAccent),
-              tooltip: 'کپی کل لیست فعلی',
-              onPressed: () => _copyToClipboard(
-                visibleList.map((e) => e.rawConfig).join('\n'),
-                'تمام ${visibleList.length} سرور کپی شد!',
-              ),
-            ),
           ]
         ],
       ),
       body: Column(
         children: [
-          // پنل کنترل و گزارش امنیت
+          // پنل کنترل دوگانه (اختصاصی + عمومی)
           Container(
             padding: const EdgeInsets.all(14),
             color: const Color(0xFF1A1A1A),
@@ -146,7 +177,7 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Text(
                   _statusText,
-                  style: const TextStyle(fontSize: 14, color: Colors.white),
+                  style: const TextStyle(fontSize: 13.5, color: Colors.white),
                   textDirection: TextDirection.rtl,
                   textAlign: TextAlign.center,
                 ),
@@ -174,15 +205,34 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ],
                 const SizedBox(height: 12),
+                // دکمه اول: ساخت کانفیگ اختصاصی WARP
                 SizedBox(
                   width: double.infinity,
-                  height: 46,
+                  height: 44,
+                  child: ElevatedButton.icon(
+                    onPressed: _isWorking ? null : _generateDedicatedWarp,
+                    icon: const Icon(Icons.auto_awesome),
+                    label: const Text(
+                      'ساخت کانفیگ اختصاصی WARP + آی‌پی تمیز',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.deepPurple,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                // دکمه دوم: شکار از منابع عمومی
+                SizedBox(
+                  width: double.infinity,
+                  height: 44,
                   child: ElevatedButton.icon(
                     onPressed: _isWorking ? null : _startScanAndTest,
                     icon: const Icon(Icons.security),
-                    label: Text(
-                      _isWorking ? 'در حال اسکن امنیتی و تست پایداری...' : 'شروع شکار و اسکن پایداری',
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    label: const Text(
+                      'شکار و اسکن سرورهای عمومی (VLESS / Trojan)',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.teal,
@@ -194,7 +244,52 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // نوار فیلتر پروتکل‌ها
+          // نمایش کانفیگ‌های اختصاصی WARP در صورت ساخت
+          if (_warpConfigs.isNotEmpty)
+            Container(
+              color: const Color(0xFF201A2B),
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                    child: Text(
+                      'کانفیگ‌های ۱۰۰٪ اختصاصی شما (فقط برای این گوشی):',
+                      style: TextStyle(
+                        color: Colors.purpleAccent,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                      textDirection: TextDirection.rtl,
+                    ),
+                  ),
+                  ..._warpConfigs.map((w) => Card(
+                        color: const Color(0xFF2A213A),
+                        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                        child: ListTile(
+                          dense: true,
+                          leading: Chip(
+                            label: Text('${w.pingMs} ms',
+                                style: const TextStyle(fontSize: 11, color: Colors.white)),
+                            backgroundColor: Colors.deepPurple,
+                          ),
+                          title: Text('WARP اختصاصی  •  ${w.cleanIp}:${w.port}',
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.copy, color: Colors.purpleAccent),
+                            onPressed: () => _copyToClipboard(
+                              w.warpUri,
+                              'کانفیگ اختصاصی WARP کپی شد! در Hiddify پیست کنید.',
+                            ),
+                          ),
+                        ),
+                      )),
+                ],
+              ),
+            ),
+
+          // نوار فیلتر پروتکل‌های عمومی
           if (_allStableConfigs.isNotEmpty)
             Container(
               height: 46,
@@ -224,7 +319,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
 
-          // لیست سرورهای پایدار
+          // لیست سرورهای عمومی پایدار
           Expanded(
             child: ListView.builder(
               itemCount: visibleList.length,
