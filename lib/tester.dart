@@ -27,6 +27,7 @@ class _ParsedServer {
   final String protocol;
   final String remark;
   final String sni;
+  final String network;
   final bool hasTls;
   final bool isCloudflarePort;
 
@@ -36,6 +37,7 @@ class _ParsedServer {
     required this.protocol,
     required this.remark,
     required this.sni,
+    required this.network,
     required this.hasTls,
     required this.isCloudflarePort,
   });
@@ -51,18 +53,19 @@ class _StabilityResult {
 
 class ConfigTester {
   static final Set<int> _cfPorts = {443, 2053, 2083, 2087, 2096, 8443};
+  static final Set<String> _cdnNetworks = {'ws', 'xhttp', 'splithttp', 'httpupgrade'};
 
   static bool _isIpAddress(String host) {
     return RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host);
   }
 
-  // جایگزینی آی‌پی سوخته با آی‌پی تمیز واقعی روی کانفیگ‌های مبتنی بر CDN
+  // تزریق آی‌پی تمیز فقط برای کانفیگ‌های سازگار با CDN (دارای TLS و شبکه WebSocket/xhttp)
   static String _injectCleanIpIfApplicable(
       String link, _ParsedServer server, String? cleanIp) {
     if (cleanIp == null || cleanIp.isEmpty) return link;
-    // فقط زمانی آی‌پی را جایگزین کن که کانفیگ دارای SNI دامنه معتبر و پورت CDN باشد
     if (!server.hasTls ||
         !server.isCloudflarePort ||
+        !_cdnNetworks.contains(server.network) ||
         _isIpAddress(server.sni) ||
         server.sni == server.host) {
       return link;
@@ -106,6 +109,7 @@ class ConfigTester {
         final port = int.tryParse(jsonMap['port']?.toString() ?? '') ?? 0;
         final remark = jsonMap['ps']?.toString() ?? 'VMess Server';
         final tls = jsonMap['tls']?.toString() == 'tls';
+        final net = (jsonMap['net']?.toString() ?? 'tcp').toLowerCase();
         final sni = jsonMap['sni']?.toString() ??
             (jsonMap['host']?.toString() ?? host);
         if (host.isNotEmpty && port > 0) {
@@ -115,6 +119,7 @@ class ConfigTester {
             protocol: protocol,
             remark: remark,
             sni: sni.isNotEmpty ? sni : host,
+            network: net,
             hasTls: tls,
             isCloudflarePort: _cfPorts.contains(port),
           );
@@ -127,6 +132,7 @@ class ConfigTester {
             ? Uri.decodeComponent(uri.fragment)
             : '$protocol Server';
         final security = uri.queryParameters['security'] ?? '';
+        final net = (uri.queryParameters['type'] ?? 'tcp').toLowerCase();
         final sni = uri.queryParameters['sni'] ??
             (uri.queryParameters['host'] ?? host);
         final hasTls = security == 'tls' ||
@@ -139,6 +145,7 @@ class ConfigTester {
             protocol: protocol,
             remark: remark,
             sni: sni.isNotEmpty ? sni : host,
+            network: net,
             hasTls: hasTls,
             isCloudflarePort: _cfPorts.contains(port),
           );
@@ -164,7 +171,6 @@ class ConfigTester {
     }
   }
 
-  // تست واقعی تبادل HTTP از داخل سوکت رمزنگاری‌شده TLS (حذف سرورهای مرده)
   static Future<int> _verifyRealHttpOverTls(
       String host, int port, String sni) async {
     Socket? rawSocket;
@@ -182,7 +188,6 @@ class ConfigTester {
         onBadCertificate: (_) => true,
       ).timeout(const Duration(milliseconds: 2200));
 
-      // ارسال درخواست واقعی HTTP HEAD برای تایید عبور داده
       secureSocket.write('HEAD / HTTP/1.1\r\nHost: $sni\r\nConnection: close\r\n\r\n');
       await secureSocket.flush();
 
@@ -207,7 +212,6 @@ class ConfigTester {
   static Future<_StabilityResult?> _measureRealStability(
       _ParsedServer server) async {
     if (server.hasTls) {
-      // برای سرورهای TLS: تست واقعی HTTP Over TLS انجام می‌دهیم
       final r1 = await _verifyRealHttpOverTls(server.host, server.port, server.sni);
       if (r1 <= 0) return null;
 
@@ -221,7 +225,6 @@ class ConfigTester {
 
       return _StabilityResult(avg, jitter, true);
     } else {
-      // برای سرورهای غیر TLS: تست ۳ مرحله‌ای TCP
       final p1 = await _singleTcpPing(server.host, server.port);
       if (p1 <= 0) return null;
 
@@ -249,8 +252,7 @@ class ConfigTester {
   }) async {
     final List<TestedConfig> stableList = [];
 
-    // ابتدا یک آی‌پی تمیز واقعی روی اینترنت کاربر پیدا می‌کنیم تا کانفیگ‌های CDN زنده شوند
-    final cleanIps = await WarpGenerator.findCleanTcpIps(30);
+    final cleanIps = await WarpGenerator.findCleanTcpIps(35);
     final String? bestCleanIp = cleanIps.isNotEmpty ? cleanIps.first.ip : null;
 
     final prioritized = [
@@ -269,7 +271,6 @@ class ConfigTester {
       await Future.wait(batch.map((config) async {
         final initialServer = _parseConfig(config);
         if (initialServer != null) {
-          // تزریق آی‌پی تمیز در صورت امکان
           final upgradedConfig =
               _injectCleanIpIfApplicable(config, initialServer, bestCleanIp);
           final finalServer = _parseConfig(upgradedConfig) ?? initialServer;
