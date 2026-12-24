@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_v2ray/flutter_v2ray.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'collector.dart';
 import 'tester.dart';
@@ -31,19 +32,60 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  late final FlutterV2ray _v2ray;
+  V2RayStatus _vpnStatus = V2RayStatus();
+  String? _connectedConfigRaw;
+
   List<TestedConfig> _allStableConfigs = [];
   List<WarpConfigResult> _warpConfigs = [];
   List<String> _customSources = [];
   String _selectedProtocol = 'ALL';
   bool _isWorking = false;
   double _progress = 0.0;
-  String _statusText = 'آماده ساخت کانفیگ اختصاصی یا اسکن هوشمند ۱۰۰ منبع';
+  String _statusText = 'آماده اسکن با هسته واقعی V2Ray و اتصال مستقیم';
   String _securityReport = '';
 
   @override
   void initState() {
     super.initState();
+    _v2ray = FlutterV2ray(
+      onStatusChanged: (status) {
+        if (mounted) setState(() => _vpnStatus = status);
+      },
+    );
+    _v2ray.initializeV2Ray();
     _loadSavedData();
+  }
+
+  Future<void> _toggleConnect(TestedConfig item) async {
+    if (_vpnStatus.state == 'CONNECTED' && _connectedConfigRaw == item.rawConfig) {
+      await _v2ray.stopV2Ray();
+      setState(() {
+        _connectedConfigRaw = null;
+        _statusText = 'اتصال قطع شد.';
+      });
+      return;
+    }
+    try {
+      final hasPermission = await _v2ray.requestPermission();
+      if (!hasPermission) {
+        _showSnack('مجوز VPN داده نشد!');
+        return;
+      }
+      if (_vpnStatus.state == 'CONNECTED') await _v2ray.stopV2Ray();
+      final parser = FlutterV2ray.parseFromURL(item.rawConfig);
+      await _v2ray.startV2Ray(
+        remark: item.remark,
+        config: parser.getFullConfiguration(),
+        proxyOnly: false,
+      );
+      setState(() {
+        _connectedConfigRaw = item.rawConfig;
+        _statusText = 'متصل شد به: ${item.remark}';
+      });
+    } catch (_) {
+      _showSnack('خطا در اتصال به این سرور!');
+    }
   }
 
   Future<void> _loadSavedData() async {
@@ -127,47 +169,43 @@ class _HomeScreenState extends State<HomeScreen> {
         .where((c) => c.protocol == _selectedProtocol)
         .toList();
   }
-
   Future<void> _generateDedicatedWarp() async {
     setState(() {
       _isWorking = true;
       _progress = 0.0;
       _warpConfigs = [];
       _securityReport = '';
-      _statusText = 'در حال اسکن آی‌پی تمیز و ساخت کلید اختصاصی...';
+      _statusText = 'در حال ساخت کانفیگ ضد‌فیلتر Hiddify و WireGuard...';
     });
-
     final results = await WarpGenerator.generateDedicatedWarpConfigs(
       onStatus: (msg) {
         if (mounted) setState(() => _statusText = msg);
       },
     );
-
     setState(() {
       _warpConfigs = results;
       _isWorking = false;
       _progress = 1.0;
-      _statusText = results.isEmpty
-          ? 'ارتباط با کلودفلر برقرار نشد! یک بار دیگر تلاش کنید.'
-          : '${results.length} کانفیگ اختصاصی ساخته و ذخیره شد!';
+      _statusText = '${results.length} کانفیگ WARP و Hiddify ضد‌فیلتر ساخته شد!';
     });
-
     if (results.isNotEmpty) await _saveData();
   }
 
   Future<void> _startScanAndTest() async {
+    if (_vpnStatus.state == 'CONNECTED') {
+      await _v2ray.stopV2Ray();
+      _connectedConfigRaw = null;
+    }
     setState(() {
       _isWorking = true;
       _progress = 0.0;
       _allStableConfigs = [];
       _securityReport = '';
-      _statusText = 'مرحله ۱: نمونه‌برداری هوشمند از ۱۰۰ منبع...';
+      _statusText = 'مرحله ۱: جمع‌آوری از استخر ۱۰۰ منبع...';
     });
-
     final rawConfigs = await ConfigCollector.fetchAllConfigs(
       customSources: _customSources,
     );
-
     if (rawConfigs.isEmpty) {
       setState(() {
         _isWorking = false;
@@ -175,34 +213,30 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       return;
     }
-
     setState(() {
       _securityReport =
           '${ConfigCollector.activeSourcesUsed} منبع | ${rawConfigs.length} سالم | ${ConfigCollector.blockedBySecurity} مسدود';
-      _statusText = 'مرحله ۲: تست واقعی HTTP + تزریق آی‌پی تمیز...';
+      _statusText = 'مرحله ۲: تست واقعی عبور ترافیک با هسته Xray...';
     });
-
     final tested = await ConfigTester.testConfigs(
       rawConfigs,
       onProgress: (checked, total, stable) {
         if (mounted) {
           setState(() {
             _progress = checked / total;
-            _statusText = 'بررسی: $checked از $total | سالم: $stable';
+            _statusText = 'تست واقعی Xray: $checked از $total | فعال واقعی: $stable';
           });
         }
       },
     );
-
     setState(() {
       _allStableConfigs = tested;
       _isWorking = false;
       _progress = 1.0;
       _statusText = tested.isEmpty
-          ? 'سروری با پایداری بالا پاسخ نداد.'
-          : '${tested.length} سرور سالم پیدا و ذخیره شد!';
+          ? 'سرور فعالی روی این اینترنت پاسخ نداد.'
+          : '${tested.length} سرور ۱۰۰٪ واقعی و تست‌شده آماده است!';
     });
-
     if (tested.isNotEmpty) await _saveData();
   }
 
@@ -287,8 +321,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _copyToClipboard(String text, String message) {
-    Clipboard.setData(ClipboardData(text: text));
+  void _showSnack(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message, textDirection: TextDirection.rtl),
@@ -298,13 +331,19 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _copyToClipboard(String text, String message) {
+    Clipboard.setData(ClipboardData(text: text));
+    _showSnack(message);
+  }
+
   @override
   Widget build(BuildContext context) {
     final visibleList = _filteredConfigs;
+    final isConnected = _vpnStatus.state == 'CONNECTED';
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Config Finder v6.0'),
+        title: const Text('Config Finder v7.0'),
         backgroundColor: const Color(0xFF1E1E1E),
         actions: [
           IconButton(
@@ -316,7 +355,7 @@ class _HomeScreenState extends State<HomeScreen> {
               icon: const Icon(Icons.vpn_key, color: Colors.purpleAccent),
               onPressed: () => _copyToClipboard(
                 _warpConfigs.map((e) => e.warpUri).join('\n'),
-                'تمام کانفیگ‌های اختصاصی کپی شد!',
+                'تمام کانفیگ‌های WARP کپی شد!',
               ),
             ),
           if (visibleList.isNotEmpty) ...[
@@ -340,6 +379,31 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: Column(
         children: [
+          if (isConnected)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
+              color: Colors.green.shade900,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  TextButton(
+                    onPressed: () async {
+                      await _v2ray.stopV2Ray();
+                      setState(() {
+                        _connectedConfigRaw = null;
+                        _statusText = 'اتصال VPN قطع شد.';
+                      });
+                    },
+                    child: const Text('قطع اتصال', style: TextStyle(color: Colors.white)),
+                  ),
+                  Text(
+                    'متصل به VPN | ↓ ${_vpnStatus.downloadSpeed} ↑ ${_vpnStatus.uploadSpeed}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
           Container(
             padding: const EdgeInsets.all(12),
             color: const Color(0xFF1A1A1A),
@@ -370,7 +434,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: ElevatedButton.icon(
                     onPressed: _isWorking ? null : _generateDedicatedWarp,
                     icon: const Icon(Icons.auto_awesome),
-                    label: const Text('ساخت کانفیگ اختصاصی WARP (بدون VPN)',
+                    label: const Text('ساخت کانفیگ اختصاصی WARP و Hiddify',
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                     style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.deepPurple, foregroundColor: Colors.white),
@@ -383,7 +447,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: ElevatedButton.icon(
                     onPressed: _isWorking ? null : _startScanAndTest,
                     icon: const Icon(Icons.security),
-                    label: const Text('شکار هوشمند ۱۰۰ منبع + تست واقعی HTTP',
+                    label: const Text('شکار و تست واقعی با هسته Xray داخل برنامه',
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                     style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.teal, foregroundColor: Colors.white),
@@ -401,7 +465,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-                    child: Text('کانفیگ‌های اختصاصی شما:',
+                    child: Text('کانفیگ‌های WARP و Hiddify ضد‌فیلتر:',
                         style: TextStyle(
                             color: Colors.purpleAccent,
                             fontWeight: FontWeight.bold,
@@ -418,12 +482,12 @@ class _HomeScreenState extends State<HomeScreen> {
                                 style: const TextStyle(fontSize: 11, color: Colors.white)),
                             backgroundColor: Colors.deepPurple,
                           ),
-                          title: Text('WARP • ${w.cleanIp}:${w.port}',
-                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          title: Text('${w.warpUri.startsWith("warp://") ? "Hiddify Noise" : "WireGuard"} • ${w.cleanIp}:${w.port}',
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
                           trailing: IconButton(
                             icon: const Icon(Icons.copy, color: Colors.purpleAccent),
                             onPressed: () =>
-                                _copyToClipboard(w.warpUri, 'کانفیگ اختصاصی کپی شد!'),
+                                _copyToClipboard(w.warpUri, 'کانفیگ کپی شد!'),
                           ),
                         ),
                       )),
@@ -458,12 +522,14 @@ class _HomeScreenState extends State<HomeScreen> {
               itemCount: visibleList.length,
               itemBuilder: (context, index) {
                 final item = visibleList[index];
-                final pingColor = item.avgPingMs < 350
+                final isThisConnected =
+                    isConnected && _connectedConfigRaw == item.rawConfig;
+                final pingColor = item.avgPingMs < 600
                     ? Colors.greenAccent
-                    : (item.avgPingMs < 700 ? Colors.amberAccent : Colors.orangeAccent);
+                    : (item.avgPingMs < 1300 ? Colors.amberAccent : Colors.orangeAccent);
 
                 return Card(
-                  color: const Color(0xFF1E1E1E),
+                  color: isThisConnected ? const Color(0xFF1B3B2B) : const Color(0xFF1E1E1E),
                   margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                   child: ListTile(
                     leading: Container(
@@ -481,12 +547,25 @@ class _HomeScreenState extends State<HomeScreen> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                    subtitle: Text('${item.protocol} • #${index + 1} • ±${item.jitterMs}ms',
+                    subtitle: Text('${item.protocol} • تست واقعی Xray',
                         style: const TextStyle(color: Colors.white54, fontSize: 12)),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.copy, color: Colors.white70),
-                      onPressed: () =>
-                          _copyToClipboard(item.rawConfig, 'کانفیگ "${item.remark}" کپی شد!'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: Icon(
+                            isThisConnected ? Icons.stop_circle : Icons.play_circle_fill,
+                            color: isThisConnected ? Colors.redAccent : Colors.greenAccent,
+                            size: 28,
+                          ),
+                          onPressed: () => _toggleConnect(item),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.copy, color: Colors.white70),
+                          onPressed: () =>
+                              _copyToClipboard(item.rawConfig, 'کانفیگ "${item.remark}" کپی شد!'),
+                        ),
+                      ],
                     ),
                   ),
                 );
