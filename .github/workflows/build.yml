@@ -15,6 +15,10 @@ jobs:
           channel: 'stable'
       - run: flutter create .
       - run: sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
+      - run: |
+          f=$(ls android/app/build.gradle*)
+          printf '\nandroid {\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n}\n' >> "$f"
+          cat "$f"
       - run: flutter pub get
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
