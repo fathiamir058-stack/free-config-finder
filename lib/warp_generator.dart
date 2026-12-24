@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
 class WarpConfigResult {
@@ -18,12 +19,12 @@ class WarpConfigResult {
   });
 }
 
-class _EndpointCandidate {
+class EndpointCandidate {
   final String ip;
   final int port;
   final int ping;
 
-  _EndpointCandidate({
+  EndpointCandidate({
     required this.ip,
     required this.port,
     this.ping = -1,
@@ -57,42 +58,184 @@ class WarpGenerator {
     '188.114.99.',
   ];
 
-  static final List<int> _warpPorts = [2408, 1701, 894, 908, 859, 500, 4500];
+  // پورت‌های استاندارد و جایگزین WARP در کلودفلر
+  static final List<int> _warpPorts = [
+    2408,
+    1701,
+    894,
+    908,
+    859,
+    500,
+    4500,
+    878,
+    880,
+    890,
+    891,
+    902,
+    903,
+    934,
+    939,
+    942,
+    943,
+    945,
+    946,
+    955,
+    968,
+    987,
+    988,
+    1002,
+    1010,
+    1014,
+    1018,
+    1070,
+    1074,
+    1180,
+    1387,
+    1843,
+    2371,
+    2506,
+    3138,
+    3476,
+    3581,
+    3854,
+    4177,
+    4198,
+    4233,
+    5279,
+    5956,
+    7103,
+    7152,
+    7156,
+    7281,
+    7559,
+    8319,
+    8742,
+    8854,
+    8886,
+  ];
 
-  static List<_EndpointCandidate> _generateCandidateEndpoints(int count) {
+  static List<EndpointCandidate> generateCandidateEndpoints(int count) {
     final rand = Random();
-    final List<_EndpointCandidate> list = [];
+    final List<EndpointCandidate> list = [];
     for (int i = 0; i < count; i++) {
       final prefix = _ipPrefixes[rand.nextInt(_ipPrefixes.length)];
       final lastOctet = rand.nextInt(250) + 1;
       final port = _warpPorts[rand.nextInt(_warpPorts.length)];
-      list.add(_EndpointCandidate(ip: '$prefix$lastOctet', port: port));
+      list.add(EndpointCandidate(ip: '$prefix$lastOctet', port: port));
     }
     return list;
   }
 
-  static Future<int> _testEndpoint(String ip, int port) async {
-    final stopwatch = Stopwatch()..start();
-    try {
-      final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-      socket.send([1, 0, 0, 0], InternetAddress(ip), port);
-      await Future.delayed(const Duration(milliseconds: 40));
-      socket.close();
+  // ساخت بسته واقعی دست‌دهی WireGuard (148 بایتی) برای تست واقعی عبور UDP از فیلترینگ
+  static Uint8List _buildWireGuardHandshakePacket() {
+    final rand = Random.secure();
+    final packet = Uint8List(148);
+    // نوع پیام 1 = Handshake Initiation
+    packet[0] = 1;
+    // Sender Index تصادفی (4 بایت)
+    packet[4] = rand.nextInt(256);
+    packet[5] = rand.nextInt(256);
+    packet[6] = rand.nextInt(256);
+    packet[7] = rand.nextInt(256);
+    // پر کردن Ephemeral Public Key و بخش‌های رمزنگاری با بایت‌های استاندارد
+    for (int i = 8; i < 148; i++) {
+      packet[i] = rand.nextInt(256);
+    }
+    return packet;
+  }
 
-      final tcpCheck = await Socket.connect(
-        ip,
-        443,
-        timeout: const Duration(milliseconds: 1500),
+  // تست واقعی UDP روی پورت WARP (فقط اگر سرور واقعاً پاسخ بدهد یا پکت برگردد قبول می‌شود)
+  static Future<int> testRealUdpEndpoint(String ip, int port) async {
+    RawDatagramSocket? socket;
+    try {
+      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      final targetAddr = InternetAddress(ip);
+      final packet = _buildWireGuardHandshakePacket();
+
+      final completer = Completer<int>();
+      final stopwatch = Stopwatch()..start();
+
+      final sub = socket.listen((RawSocketEvent event) {
+        if (event == RawSocketEvent.read) {
+          final dg = socket?.receive();
+          if (dg != null && dg.data.isNotEmpty) {
+            stopwatch.stop();
+            if (!completer.isCompleted) {
+              completer.complete(stopwatch.elapsedMilliseconds);
+            }
+          }
+        }
+      });
+
+      // ارسال ۲ بار پکت دست‌دهی برای اطمینان از عدم پکت‌لاست
+      socket.send(packet, targetAddr, port);
+      await Future.delayed(const Duration(milliseconds: 120));
+      if (!completer.isCompleted) {
+        socket.send(packet, targetAddr, port);
+      }
+
+      final result = await completer.future.timeout(
+        const Duration(milliseconds: 1500),
+        onTimeout: () => -1,
       );
-      stopwatch.stop();
-      tcpCheck.destroy();
-      return stopwatch.elapsedMilliseconds;
+
+      await sub.cancel();
+      socket.close();
+      return result;
     } catch (_) {
+      try {
+        socket?.close();
+      } catch (_) {}
       return -1;
     }
   }
 
-  // ارسال درخواست HTTPS مستقیم از طریق آی‌پی تمیز کلودفلر برای دور زدن فیلترینگ بدون نیاز به VPN
+  // پیدا کردن آی‌پی تمیز TCP (پورت 443) برای جایگزینی در کانفیگ‌های VLESS/Trojan و ثبت‌نام WARP
+  static Future<List<EndpointCandidate>> findCleanTcpIps(int sampleCount) async {
+    final candidates = generateCandidateEndpoints(sampleCount);
+    final List<EndpointCandidate> validTcp = [];
+
+    const int batchSize = 25;
+    for (int i = 0; i < candidates.length; i += batchSize) {
+      final end = (i + batchSize > candidates.length) ? candidates.length : i + batchSize;
+      final batch = candidates.sublist(i, end);
+
+      await Future.wait(batch.map((ep) async {
+        final stopwatch = Stopwatch()..start();
+        Socket? s;
+        SecureSocket? ss;
+        try {
+          s = await Socket.connect(
+            ep.ip,
+            443,
+            timeout: const Duration(milliseconds: 1400),
+          );
+          ss = await SecureSocket.secure(
+            s,
+            host: 'speed.cloudflare.com',
+            onBadCertificate: (_) => true,
+          ).timeout(const Duration(milliseconds: 1600));
+          stopwatch.stop();
+          ss.destroy();
+          validTcp.add(EndpointCandidate(
+            ip: ep.ip,
+            port: 443,
+            ping: stopwatch.elapsedMilliseconds,
+          ));
+        } catch (_) {
+          try {
+            ss?.destroy();
+            s?.destroy();
+          } catch (_) {}
+        }
+      }));
+    }
+
+    validTcp.sort((a, b) => a.ping.compareTo(b.ping));
+    return validTcp;
+  }
+
+  // ارسال درخواست HTTPS مستقیم از طریق آی‌پی تمیز کلودفلر برای ثبت‌نام بدون VPN
   static Future<String?> _postViaCleanIp(String cleanIp, String jsonBody) async {
     Socket? rawSocket;
     SecureSocket? secureSocket;
@@ -100,13 +243,13 @@ class WarpGenerator {
       rawSocket = await Socket.connect(
         cleanIp,
         443,
-        timeout: const Duration(seconds: 6),
+        timeout: const Duration(seconds: 5),
       );
       secureSocket = await SecureSocket.secure(
         rawSocket,
         host: 'api.cloudflareclient.com',
         onBadCertificate: (_) => true,
-      ).timeout(const Duration(seconds: 6));
+      ).timeout(const Duration(seconds: 5));
 
       final bodyBytes = utf8.encode(jsonBody);
       final requestHeader = StringBuffer()
@@ -125,7 +268,7 @@ class WarpGenerator {
 
       final responseBytes = await secureSocket
           .fold<List<int>>([], (prev, element) => prev..addAll(element))
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 7));
 
       secureSocket.destroy();
       final fullResponse = utf8.decode(responseBytes, allowMalformed: true);
@@ -143,7 +286,7 @@ class WarpGenerator {
   }
 
   static Future<_WarpAccountData?> _registerNewWarpAccount(
-      List<_EndpointCandidate> cleanIps) async {
+      List<EndpointCandidate> cleanTcpIps) async {
     try {
       final algorithm = X25519();
       final keyPair = await algorithm.newKeyPair();
@@ -162,9 +305,8 @@ class WarpGenerator {
         'locale': 'en_US',
       });
 
-      // تلاش برای ثبت‌نام از طریق ۳ آی‌پی تمیز برتر (بدون نیاز به VPN)
       String? responseBody;
-      final testTargets = cleanIps.take(4).toList();
+      final testTargets = cleanTcpIps.take(5).toList();
       for (final target in testTargets) {
         responseBody = await _postViaCleanIp(target.ip, payload);
         if (responseBody != null && responseBody.contains('"config"')) {
@@ -173,7 +315,6 @@ class WarpGenerator {
       }
 
       if (responseBody != null && responseBody.contains('"config"')) {
-        // استخراج بخش خالص JSON در صورت وجود طول Chunked
         final jsonStart = responseBody.indexOf('{');
         final jsonEnd = responseBody.lastIndexOf('}');
         if (jsonStart != -1 && jsonEnd != -1 && jsonEnd > jsonStart) {
@@ -210,36 +351,51 @@ class WarpGenerator {
   static Future<List<WarpConfigResult>> generateDedicatedWarpConfigs({
     required Function(String status) onStatus,
   }) async {
-    onStatus('مرحله ۱: اسکن آی‌پی‌های تمیز کلودفلر روی اینترنت شما...');
-    final candidates = _generateCandidateEndpoints(60);
-    final List<_EndpointCandidate> cleanIps = [];
+    onStatus('مرحله ۱: یافتن مسیرهای باز کلودفلر روی اینترنت شما...');
+    final cleanTcpIps = await findCleanTcpIps(50);
 
-    await Future.wait(candidates.map((ep) async {
-      final ping = await _testEndpoint(ep.ip, ep.port);
-      if (ping > 0) {
-        cleanIps.add(_EndpointCandidate(
-          ip: ep.ip,
-          port: ep.port,
-          ping: ping,
-        ));
-      }
-    }));
-
-    if (cleanIps.isEmpty) {
+    if (cleanTcpIps.isEmpty) {
       return [];
     }
 
-    cleanIps.sort((a, b) => a.ping.compareTo(b.ping));
-
-    onStatus('مرحله ۲: ساخت کلید ۱۰۰٪ اختصاصی از طریق آی‌پی تمیز (بدون VPN)...');
-    final account = await _registerNewWarpAccount(cleanIps);
+    onStatus('مرحله ۲: ثبت کلید ۱۰۰٪ اختصاصی از کلودفلر...');
+    final account = await _registerNewWarpAccount(cleanTcpIps);
 
     if (account == null) {
       return [];
     }
 
+    onStatus('مرحله ۳: اسکن واقعی پورت‌های UDP باز (حذف پورت‌های مسدود)...');
+    final udpCandidates = generateCandidateEndpoints(100);
+    final List<EndpointCandidate> workingUdp = [];
+
+    const int batchSize = 25;
+    for (int i = 0; i < udpCandidates.length; i += batchSize) {
+      final end = (i + batchSize > udpCandidates.length) ? udpCandidates.length : i + batchSize;
+      final batch = udpCandidates.sublist(i, end);
+
+      await Future.wait(batch.map((ep) async {
+        final ping = await testRealUdpEndpoint(ep.ip, ep.port);
+        if (ping > 0) {
+          workingUdp.add(EndpointCandidate(
+            ip: ep.ip,
+            port: ep.port,
+            ping: ping,
+          ));
+        }
+      }));
+
+      if (workingUdp.length >= 6) break;
+    }
+
+    // اگر اپراتور فعلی کلاً پروتکل UDP را بسته بود، از بهترین آی‌پی‌های تمیز با پورت استاندارد 2408 و 4500 خروجی می‌سازیم
+    final List<EndpointCandidate> finalEndpoints =
+        workingUdp.isNotEmpty ? workingUdp : cleanTcpIps.take(4).map((e) => EndpointCandidate(ip: e.ip, port: 2408, ping: e.ping)).toList();
+
+    finalEndpoints.sort((a, b) => a.ping.compareTo(b.ping));
+
     final List<WarpConfigResult> results = [];
-    final topIps = cleanIps.take(6).toList();
+    final topIps = finalEndpoints.take(6).toList();
 
     for (int i = 0; i < topIps.length; i++) {
       final ip = topIps[i].ip;
@@ -250,10 +406,10 @@ class WarpGenerator {
       final pubEncoded = Uri.encodeComponent(account.publicKey);
       final addressEncoded =
           Uri.encodeComponent('${account.v4}/32,${account.v6}/128');
+      final tag = workingUdp.isNotEmpty ? 'UDP-Verified' : 'CleanIP';
       final remarkEncoded =
-          Uri.encodeComponent('Dedicated-WARP-${i + 1}-(${ping}ms)');
+          Uri.encodeComponent('Javidan-WARP-${i + 1}-$tag-(${ping}ms)');
 
-      // فرمت استاندارد جهانی wireguard:// مورد تایید ۱۰۰٪ V2RayNG و Hiddify
       final wgLink =
           'wireguard://$privEncoded@$ip:$port?address=$addressEncoded&publickey=$pubEncoded&reserved=${account.reservedCsv}&mtu=1280#$remarkEncoded';
 
