@@ -54,7 +54,7 @@ class ConfigTester {
     try {
       final p = hp.split(':');
       final s = await Socket.connect(p[0], int.parse(p[1]),
-          timeout: const Duration(milliseconds: 1000));
+          timeout: const Duration(milliseconds: 1100));
       s.destroy();
       return true;
     } catch (_) {
@@ -99,35 +99,33 @@ class ConfigTester {
     }
 
     final targets = alive.take(90).toList();
-    for (int i = 0; i < targets.length; i += 6) {
-      final end = (i + 6 > targets.length) ? targets.length : i + 6;
-      await Future.wait(targets.sublist(i, end).map((link) async {
-        try {
-          final cfg = FlutterV2ray.parseFromURL(link).getFullConfiguration();
-          final ms = await v2rayEngine
-              .getServerDelay(config: cfg, url: 'https://www.google.com/')
-              .timeout(const Duration(milliseconds: 5000), onTimeout: () => -1);
-          if (ms > 0 && ms < 5000) {
-            final proto = link.split('://').first.toUpperCase();
-            final speedKBs = (60000 / ms).round().clamp(1, 9999);
-            final item = TestedConfig(
-              rawConfig: link,
-              protocol: proto,
-              remark: _extractRemark(link, proto),
-              avgPingMs: ms,
-              jitterMs: speedKBs,
-              tlsVerified: true,
-            );
-            verified.add(item);
-            onServerFound(item);
-          }
-        } catch (_) {}
-      }));
-      onProgress(end, targets.length, verified.length);
-      if (verified.length >= 10) break;
+    for (int i = 0; i < targets.length; i++) {
+      final link = targets[i];
+      try {
+        final cfg = FlutterV2ray.parseFromURL(link).getFullConfiguration();
+        final ms = await v2rayEngine
+            .getServerDelay(
+                config: cfg, url: 'http://cp.cloudflare.com/generate_204')
+            .timeout(const Duration(seconds: 8), onTimeout: () => -1);
+        if (ms > 0 && ms < 4500) {
+          final proto = link.split('://').first.toUpperCase();
+          final item = TestedConfig(
+            rawConfig: link,
+            protocol: proto,
+            remark: _extractRemark(link, proto),
+            avgPingMs: ms,
+            jitterMs: 0,
+            tlsVerified: true,
+          );
+          verified.add(item);
+          onServerFound(item);
+        }
+      } catch (_) {}
+      onProgress(i + 1, targets.length, verified.length);
+      if (verified.length >= 6) break;
     }
 
-    verified.sort((a, b) => b.jitterMs.compareTo(a.jitterMs));
+    verified.sort((a, b) => a.avgPingMs.compareTo(b.avgPingMs));
     return verified;
   }
 }

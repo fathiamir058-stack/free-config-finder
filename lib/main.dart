@@ -42,11 +42,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _autoConnectDesired = false;
   bool _isScanningNow = false;
-  int _currentServerIndex = 0;
+  bool _busy = false;
+  int _failCount = 0;
+  String? _activeRaw;
   Timer? _watchdogTimer;
 
   double _progress = 0.0;
-  String _statusText = 'آماده تست سرعت واقعی و اتصال هوشمند';
+  String _statusText = 'آماده اسکن سریع و اتصال هوشمند';
   String _securityReport = '';
 
   @override
@@ -73,78 +75,90 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _startWatchdog() {
-    _watchdogTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
+    _watchdogTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
       if (!mounted || !_autoConnectDesired) return;
-      if (_allStableConfigs.isEmpty) {
-        if (!_isScanningNow) _runFastScan();
-        return;
-      }
-
-      if (_vpnStatus.state != 'CONNECTED') {
-        await _connectToIndex(_currentServerIndex);
-        return;
-      }
-
-      if (_vpnStatus.downloadSpeed > 2048) return;
-
+      if (_busy || _isScanningNow || _activeRaw == null) return;
+      _busy = true;
       try {
-        final currentCfg =
-            _allStableConfigs[_currentServerIndex % _allStableConfigs.length];
-        final parser = FlutterV2ray.parseFromURL(currentCfg.rawConfig);
-        final delay = await _v2ray
-            .getServerDelay(
-              config: parser.getFullConfiguration(),
-              url: 'https://www.google.com/',
-            )
-            .timeout(const Duration(milliseconds: 4500), onTimeout: () => -1);
-
-        if (delay <= 0 || delay > 4000) {
-          _currentServerIndex =
-              (_currentServerIndex + 1) % _allStableConfigs.length;
-          if (mounted) {
-            setState(() {
-              _statusText =
-                  'سرعت سرور قطع شد؛ تعویض خودکار به سرور #${_currentServerIndex + 1}...';
-            });
-          }
-          await _connectToIndex(_currentServerIndex);
+        if (await _isAlive()) {
+          _failCount = 0;
+        } else if (++_failCount >= 2 && _autoConnectDesired) {
+          _failCount = 0;
+          setState(() {
+            _allStableConfigs.removeWhere((c) => c.rawConfig == _activeRaw);
+            _statusText = 'سرور قطع شد؛ در حال تعویض...';
+          });
+          await _disconnect();
+          final ok = await _connectBest();
+          if (!ok && _autoConnectDesired) await _scanAndConnect();
         }
-      } catch (_) {}
+      } finally {
+        _busy = false;
+      }
     });
   }
 
-  Future<void> _connectToIndex(int index) async {
-    if (_allStableConfigs.isEmpty) return;
-    final target = _allStableConfigs[index % _allStableConfigs.length];
-
+  Future<bool> _isAlive() async {
     try {
-      final hasPermission = await _v2ray.requestPermission();
-      if (!hasPermission) {
-        setState(() => _autoConnectDesired = false);
-        _showSnack('مجوز VPN داده نشد!');
-        return;
-      }
+      final ms = await _v2ray
+          .getConnectedServerDelay()
+          .timeout(const Duration(seconds: 6), onTimeout: () => -1);
+      return ms > 0;
+    } catch (_) {
+      return false;
+    }
+  }
 
-      if (_vpnStatus.state == 'CONNECTED') {
-        await _v2ray.stopV2Ray();
+  Future<void> _disconnect() async {
+    _activeRaw = null;
+    try {
+      await _v2ray.stopV2Ray();
+    } catch (_) {}
+    await Future.delayed(const Duration(milliseconds: 600));
+  }
+  Future<bool> _connectTo(TestedConfig target) async {
+    try {
+      if (!await _v2ray.requestPermission()) {
+        if (mounted) {
+          setState(() => _autoConnectDesired = false);
+          _showSnack('مجوز VPN داده نشد!');
+        }
+        return false;
       }
-
+      if (_activeRaw != null) await _disconnect();
+      if (mounted) {
+        setState(() => _statusText = 'در حال اتصال به ${target.remark}...');
+      }
       final parser = FlutterV2ray.parseFromURL(target.rawConfig);
       await _v2ray.startV2Ray(
         remark: target.remark,
         config: parser.getFullConfiguration(),
         proxyOnly: false,
       );
+      _activeRaw = target.rawConfig;
+      await Future.delayed(const Duration(seconds: 2));
 
-      if (mounted) {
-        setState(() {
-          _statusText =
-              'متصل به سرور #${(index % _allStableConfigs.length) + 1} (${target.jitterMs} KB/s)';
-        });
+      if (!_autoConnectDesired || !await _isAlive()) {
+        await _disconnect();
+        return false;
       }
+      _failCount = 0;
+      if (mounted) {
+        setState(() => _statusText = 'متصل شد: ${target.remark}');
+      }
+      return true;
     } catch (_) {
-      _currentServerIndex = (index + 1) % _allStableConfigs.length;
+      await _disconnect();
+      return false;
     }
+  }
+
+  Future<bool> _connectBest() async {
+    for (final item in List<TestedConfig>.from(_allStableConfigs)) {
+      if (!mounted || !_autoConnectDesired) return false;
+      if (await _connectTo(item)) return true;
+    }
+    return false;
   }
 
   Future<void> _toggleSmartConnect() async {
@@ -153,31 +167,53 @@ class _HomeScreenState extends State<HomeScreen> {
         _autoConnectDesired = false;
         _statusText = 'اتصال خودکار متوقف شد.';
       });
-      if (_vpnStatus.state == 'CONNECTED') {
-        await _v2ray.stopV2Ray();
-      }
+      await _disconnect();
+      return;
+    }
+
+    if (_busy) {
+      setState(() => _autoConnectDesired = true);
       return;
     }
 
     setState(() {
       _autoConnectDesired = true;
-      _statusText = 'در حال یافتن سرور پرسرعت و اتصال...';
+      _statusText = 'در حال اتصال...';
     });
 
-    if (_allStableConfigs.isNotEmpty) {
-      _currentServerIndex = 0;
-      await _connectToIndex(0);
+    _busy = true;
+    try {
+      if (!await _connectBest() && _autoConnectDesired) {
+        await _scanAndConnect();
+      }
+    } finally {
+      _busy = false;
     }
+  }
 
-    if (!_isScanningNow) {
-      await _runFastScan();
+  Future<void> _scanAndConnect() async {
+    await _runFastScan();
+    if (mounted && _autoConnectDesired && !await _connectBest()) {
+      if (mounted && _autoConnectDesired) {
+        setState(() {
+          _autoConnectDesired = false;
+          _statusText = 'سرور سالمی پیدا نشد؛ دوباره تلاش کنید.';
+        });
+      }
+    }
+  }
+
+  Future<void> _onScanPressed() async {
+    if (_busy) return;
+    _busy = true;
+    try {
+      await _scanAndConnect();
+    } finally {
+      _busy = false;
     }
   }
   Future<void> _runFastScan() async {
     if (_isScanningNow) return;
-    if (_vpnStatus.state == 'CONNECTED' && !_autoConnectDesired) {
-      await _v2ray.stopV2Ray();
-    }
 
     setState(() {
       _isScanningNow = true;
@@ -185,64 +221,61 @@ class _HomeScreenState extends State<HomeScreen> {
       _statusText = 'دریافت لیست سرورها از منابع...';
     });
 
-    final rawConfigs = await ConfigCollector.fetchAllConfigs(
-      customSources: _customSources,
-    );
+    try {
+      await _disconnect();
 
-    if (rawConfigs.isEmpty) {
-      if (mounted) {
-        setState(() {
-          _isScanningNow = false;
-          _statusText = 'کانفیگی دریافت نشد؛ اینترنت را بررسی کنید.';
-        });
+      final rawConfigs = await ConfigCollector.fetchAllConfigs(
+        customSources: _customSources,
+      );
+
+      if (rawConfigs.isEmpty) {
+        if (mounted) {
+          setState(() => _statusText =
+              'کانفیگی دریافت نشد؛ وضعیت اینترنت را بررسی کنید.');
+        }
+        return;
       }
-      return;
-    }
 
-    if (mounted) {
+      if (!mounted) return;
       setState(() {
+        _allStableConfigs.clear();
         _securityReport =
             '${ConfigCollector.activeSourcesUsed} منبع | ${rawConfigs.length} کانفیگ';
-        _statusText = 'تست دانلود واقعی با هسته Xray...';
+        _statusText = 'تست سرورها در حال اجراست...';
       });
-    }
 
-    await ConfigTester.testConfigs(
-      rawConfigs,
-      v2rayEngine: _v2ray,
-      onProgress: (checked, total, stable) {
-        if (mounted) {
+      await ConfigTester.testConfigs(
+        rawConfigs,
+        v2rayEngine: _v2ray,
+        onProgress: (checked, total, stable) {
+          if (mounted) {
+            setState(() {
+              _progress = total == 0 ? 0 : checked / total;
+              _statusText = 'بررسی $checked از $total | سالم: $stable';
+            });
+          }
+        },
+        onServerFound: (foundItem) {
+          if (!mounted) return;
           setState(() {
-            _progress = checked / total;
-            _statusText = 'بررسی $checked از $total | پرسرعت: $stable';
+            _allStableConfigs.add(foundItem);
+            _allStableConfigs
+                .sort((a, b) => a.avgPingMs.compareTo(b.avgPingMs));
           });
-        }
-      },
-      onServerFound: (foundItem) async {
-        if (!mounted) return;
-        final wasEmpty = _allStableConfigs.isEmpty;
-        setState(() {
-          _allStableConfigs.add(foundItem);
-          _allStableConfigs.sort((a, b) => b.jitterMs.compareTo(a.jitterMs));
-        });
-        if (wasEmpty && _autoConnectDesired && _vpnStatus.state != 'CONNECTED') {
-          _currentServerIndex = 0;
-          await _connectToIndex(0);
-        }
-      },
-    );
+        },
+      );
 
-    if (!mounted) return;
-    setState(() {
-      _isScanningNow = false;
-      _progress = 1.0;
-      _statusText = _allStableConfigs.isEmpty
-          ? 'سرور پرسرعتی روی این نت پیدا نشد؛ دوباره اسکن کنید.'
-          : '${_allStableConfigs.length} سرور پرسرعت و تست‌شده آماده است!';
-    });
-
-    if (_allStableConfigs.isNotEmpty) {
-      await _saveData();
+      if (!mounted) return;
+      setState(() {
+        _statusText = _allStableConfigs.isEmpty
+            ? 'سرور فعالی روی این نت یافت نشد؛ دوباره اسکن کنید.'
+            : '${_allStableConfigs.length} سرور تاییدشده آماده است.';
+      });
+      if (_allStableConfigs.isNotEmpty) await _saveData();
+    } catch (_) {
+      if (mounted) setState(() => _statusText = 'خطا در اسکن؛ دوباره تلاش کنید.');
+    } finally {
+      if (mounted) setState(() => _isScanningNow = false);
     }
   }
 
@@ -268,7 +301,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (results.isNotEmpty) await _saveData();
   }
-
   Future<void> _loadSavedData() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -354,20 +386,23 @@ class _HomeScreenState extends State<HomeScreen> {
     Clipboard.setData(ClipboardData(text: text));
     _showSnack(message);
   }
-
   @override
   Widget build(BuildContext context) {
     final isConnected = _vpnStatus.state == 'CONNECTED';
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Config Finder v8.6 Speed'),
+        title: const Text('Config Finder v8.6'),
         backgroundColor: const Color(0xFF1E1E1E),
         actions: [
           if (_allStableConfigs.isNotEmpty) ...[
             IconButton(
               icon: const Icon(Icons.delete_sweep, color: Colors.orangeAccent),
-              onPressed: () => setState(() => _allStableConfigs.clear()),
+              tooltip: 'پاک کردن لیست قبلی',
+              onPressed: () {
+                setState(() => _allStableConfigs.clear());
+                _saveData();
+              },
             ),
             IconButton(
               icon: const Icon(Icons.copy_all, color: Colors.greenAccent),
@@ -386,14 +421,16 @@ class _HomeScreenState extends State<HomeScreen> {
             color: const Color(0xFF1A1A1A),
             child: Column(
               children: [
-                Text(_statusText,
-                    style: const TextStyle(fontSize: 13.5, color: Colors.white),
-                    textDirection: TextDirection.rtl,
-                    textAlign: TextAlign.center),
+                Text(
+                  _statusText,
+                  style: const TextStyle(fontSize: 13.5, color: Colors.white),
+                  textDirection: TextDirection.rtl,
+                  textAlign: TextAlign.center,
+                ),
                 if (isConnected) ...[
                   const SizedBox(height: 6),
                   Text(
-                    'متصل به اینترنت | ↓ ${_vpnStatus.downloadSpeed} ↑ ${_vpnStatus.uploadSpeed}',
+                    'متصل به اینترنت  |  ↓ ${_vpnStatus.downloadSpeed}  ↑ ${_vpnStatus.uploadSpeed}',
                     style: const TextStyle(
                         color: Colors.greenAccent,
                         fontWeight: FontWeight.bold,
@@ -402,10 +439,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
                 if (_securityReport.isNotEmpty) ...[
                   const SizedBox(height: 5),
-                  Text(_securityReport,
-                      style: const TextStyle(
-                          fontSize: 11.5, color: Colors.tealAccent),
-                      textDirection: TextDirection.rtl),
+                  Text(
+                    _securityReport,
+                    style: const TextStyle(
+                        fontSize: 11.5, color: Colors.tealAccent),
+                    textDirection: TextDirection.rtl,
+                  ),
                 ],
                 if (_isScanningNow) ...[
                   const SizedBox(height: 8),
@@ -446,9 +485,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     Expanded(
                       child: ElevatedButton.icon(
-                        onPressed: _isScanningNow ? null : _runFastScan,
+                        onPressed: _isScanningNow ? null : _onScanPressed,
                         icon: const Icon(Icons.radar, size: 18),
-                        label: const Text('اسکن سرعت واقعی',
+                        label: const Text('اسکن سریع سرورها',
                             style: TextStyle(fontSize: 12.5)),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.teal,
@@ -475,13 +514,39 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
+          if (_warpConfigs.isNotEmpty)
+            Container(
+              color: const Color(0xFF201A2B),
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                children: _warpConfigs
+                    .take(3)
+                    .map((w) => ListTile(
+                          dense: true,
+                          leading: Chip(
+                            label: Text('${w.pingMs} ms',
+                                style: const TextStyle(fontSize: 11)),
+                            backgroundColor: Colors.deepPurple,
+                          ),
+                          title: Text(
+                              '${w.warpUri.startsWith("wireguard://") ? "WireGuard Key" : "Hiddify WARP"} • ${w.cleanIp}:${w.port}',
+                              style: const TextStyle(fontSize: 12)),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.copy,
+                                color: Colors.purpleAccent, size: 18),
+                            onPressed: () => _copyToClipboard(
+                                w.warpUri, 'کانفیگ WARP کپی شد!'),
+                          ),
+                        ))
+                    .toList(),
+              ),
+            ),
           Expanded(
             child: ListView.builder(
               itemCount: _allStableConfigs.length,
               itemBuilder: (context, index) {
                 final item = _allStableConfigs[index];
-                final isActive = _autoConnectDesired &&
-                    (_currentServerIndex % _allStableConfigs.length) == index;
+                final isActive = item.rawConfig == _activeRaw;
                 return Card(
                   color: isActive
                       ? const Color(0xFF1B3B2B)
@@ -490,11 +555,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                   child: ListTile(
                     leading: Chip(
-                      label: Text('${item.jitterMs} KB/s',
+                      label: Text('${item.avgPingMs} ms',
                           style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.greenAccent,
-                              fontWeight: FontWeight.bold)),
+                              fontSize: 11, color: Colors.greenAccent)),
                       backgroundColor: Colors.black45,
                     ),
                     title: Text(item.remark,
@@ -502,8 +565,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                             fontSize: 13.5, fontWeight: FontWeight.bold)),
-                    subtitle: Text(
-                        '${item.protocol} • لود واقعی: ${item.avgPingMs}ms',
+                    subtitle: Text('${item.protocol} • رتبه #${index + 1}',
                         style: const TextStyle(
                             fontSize: 11.5, color: Colors.white54)),
                     trailing: Row(
@@ -512,12 +574,18 @@ class _HomeScreenState extends State<HomeScreen> {
                         IconButton(
                           icon: const Icon(Icons.play_arrow,
                               color: Colors.greenAccent, size: 22),
-                          onPressed: () {
-                            setState(() {
-                              _autoConnectDesired = true;
-                              _currentServerIndex = index;
-                            });
-                            _connectToIndex(index);
+                          onPressed: () async {
+                            if (_busy || _isScanningNow) return;
+                            _busy = true;
+                            setState(() => _autoConnectDesired = true);
+                            final ok = await _connectTo(item);
+                            _busy = false;
+                            if (!ok && mounted) {
+                              setState(() {
+                                _autoConnectDesired = false;
+                                _statusText = 'این سرور پاسخ نداد.';
+                              });
+                            }
                           },
                         ),
                         IconButton(

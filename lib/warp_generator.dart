@@ -103,17 +103,9 @@ class WarpGenerator {
     validTcp.sort((a, b) => a.ping.compareTo(b.ping));
     return validTcp;
   }
-
-  static Future<String?> _postReg(String? cleanIp, String jsonBody) async {
+  static Future<String?> _postReg(String jsonBody) async {
     final client = HttpClient();
-    client.badCertificateCallback = (cert, host, port) => true;
     client.connectionTimeout = const Duration(seconds: 4);
-
-    if (cleanIp != null && cleanIp.isNotEmpty) {
-      client.connectionFactory = (Uri uri, String? proxyHost, int? proxyPort) {
-        return Socket.startConnect(cleanIp, 443);
-      };
-    }
 
     try {
       final request = await client
@@ -142,8 +134,7 @@ class WarpGenerator {
     return null;
   }
 
-  static Future<_WarpAccountData?> _registerNewWarpAccount(
-      List<EndpointCandidate> cleanTcpIps) async {
+  static Future<_WarpAccountData?> _registerNewWarpAccount() async {
     try {
       final algorithm = X25519();
       final keyPair = await algorithm.newKeyPair();
@@ -162,10 +153,7 @@ class WarpGenerator {
         'locale': 'en_US',
       });
 
-      String? responseBody = await _postReg(null, payload);
-      if (responseBody == null && cleanTcpIps.isNotEmpty) {
-        responseBody = await _postReg(cleanTcpIps.first.ip, payload);
-      }
+      final String? responseBody = await _postReg(payload);
 
       if (responseBody != null) {
         final data = jsonDecode(responseBody);
@@ -203,7 +191,7 @@ class WarpGenerator {
     final cleanTcpIps = await findCleanTcpIps(60);
 
     onStatus('دریافت کلید و ساخت کانفیگ ضدفیلتر...');
-    final account = await _registerNewWarpAccount(cleanTcpIps);
+    final account = await _registerNewWarpAccount();
 
     final List<EndpointCandidate> finalEndpoints = cleanTcpIps.isNotEmpty
         ? cleanTcpIps.take(6).toList()

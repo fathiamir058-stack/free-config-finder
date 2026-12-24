@@ -59,7 +59,8 @@ class ConfigCollector {
         ).timeout(const Duration(seconds: 7));
 
         if (response.statusCode == 200) {
-          String rawData = response.body.trim();
+          String rawData =
+              utf8.decode(response.bodyBytes, allowMalformed: true).trim();
           if (!rawData.contains('://')) {
             try {
               final normalized =
