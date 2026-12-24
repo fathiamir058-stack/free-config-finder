@@ -6,9 +6,7 @@ import 'collector.dart';
 import 'tester.dart';
 import 'warp_generator.dart';
 
-void main() {
-  runApp(const MyApp());
-}
+void main() => runApp(const MyApp());
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
@@ -86,7 +84,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _allStableConfigs = loadedPublic;
         if (loadedWarp.isNotEmpty || loadedPublic.isNotEmpty) {
           _statusText =
-              'بازیابی از حافظه: ${loadedWarp.length} اختصاصی  |  ${loadedPublic.length} عمومی';
+              'بازیابی از حافظه: ${loadedWarp.length} اختصاصی | ${loadedPublic.length} عمومی';
         }
       });
     } catch (_) {}
@@ -96,28 +94,30 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList('custom_sources', _customSources);
-
-      final warpJson = _warpConfigs
-          .map((w) => jsonEncode({
-                'uri': w.warpUri,
-                'ip': w.cleanIp,
-                'port': w.port,
-                'ping': w.pingMs,
-              }))
-          .toList();
-      await prefs.setStringList('saved_warp', warpJson);
-
-      final publicJson = _allStableConfigs
-          .map((c) => jsonEncode({
-                'raw': c.rawConfig,
-                'proto': c.protocol,
-                'remark': c.remark,
-                'ping': c.avgPingMs,
-                'jitter': c.jitterMs,
-                'tls': c.tlsVerified,
-              }))
-          .toList();
-      await prefs.setStringList('saved_public', publicJson);
+      await prefs.setStringList(
+        'saved_warp',
+        _warpConfigs
+            .map((w) => jsonEncode({
+                  'uri': w.warpUri,
+                  'ip': w.cleanIp,
+                  'port': w.port,
+                  'ping': w.pingMs,
+                }))
+            .toList(),
+      );
+      await prefs.setStringList(
+        'saved_public',
+        _allStableConfigs
+            .map((c) => jsonEncode({
+                  'raw': c.rawConfig,
+                  'proto': c.protocol,
+                  'remark': c.remark,
+                  'ping': c.avgPingMs,
+                  'jitter': c.jitterMs,
+                  'tls': c.tlsVerified,
+                }))
+            .toList(),
+      );
     } catch (_) {}
   }
 
@@ -139,10 +139,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final results = await WarpGenerator.generateDedicatedWarpConfigs(
       onStatus: (msg) {
-        if (!mounted) return;
-        setState(() {
-          _statusText = msg;
-        });
+        if (mounted) setState(() => _statusText = msg);
       },
     );
 
@@ -152,12 +149,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _progress = 1.0;
       _statusText = results.isEmpty
           ? 'ارتباط با کلودفلر برقرار نشد! یک بار دیگر تلاش کنید.'
-          : '${results.length} کانفیگ ۱۰۰٪ اختصاصی ساخته و در حافظه ذخیره شد!';
+          : '${results.length} کانفیگ اختصاصی ساخته و ذخیره شد!';
     });
 
-    if (results.isNotEmpty) {
-      await _saveData();
-    }
+    if (results.isNotEmpty) await _saveData();
   }
 
   Future<void> _startScanAndTest() async {
@@ -166,7 +161,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _progress = 0.0;
       _allStableConfigs = [];
       _securityReport = '';
-      _statusText = 'مرحله ۱: نمونه‌برداری هوشمند از ۱۰۰ منبع + اسکن امنیتی...';
+      _statusText = 'مرحله ۱: نمونه‌برداری هوشمند از ۱۰۰ منبع...';
     });
 
     final rawConfigs = await ConfigCollector.fetchAllConfigs(
@@ -183,18 +178,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _securityReport =
-          '${ConfigCollector.activeSourcesUsed} منبع فعال  |  ${rawConfigs.length} سالم  |  ${ConfigCollector.blockedBySecurity} مسدود شد';
-      _statusText = 'مرحله ۲: تست واقعی HTTP + تزریق آی‌پی تمیز سازگار...';
+          '${ConfigCollector.activeSourcesUsed} منبع | ${rawConfigs.length} سالم | ${ConfigCollector.blockedBySecurity} مسدود';
+      _statusText = 'مرحله ۲: تست واقعی HTTP + تزریق آی‌پی تمیز...';
     });
 
     final tested = await ConfigTester.testConfigs(
       rawConfigs,
       onProgress: (checked, total, stable) {
-        if (!mounted) return;
-        setState(() {
-          _progress = checked / total;
-          _statusText = 'بررسی شده: $checked از $total  |  سرورهای سالم: $stable';
-        });
+        if (mounted) {
+          setState(() {
+            _progress = checked / total;
+            _statusText = 'بررسی: $checked از $total | سالم: $stable';
+          });
+        }
       },
     );
 
@@ -203,103 +199,91 @@ class _HomeScreenState extends State<HomeScreen> {
       _isWorking = false;
       _progress = 1.0;
       _statusText = tested.isEmpty
-          ? 'سروری با پایداری بالا روی این اینترنت پاسخ نداد.'
-          : '${tested.length} سرور سالم پیدا و در حافظه ذخیره شد!';
+          ? 'سروری با پایداری بالا پاسخ نداد.'
+          : '${tested.length} سرور سالم پیدا و ذخیره شد!';
     });
 
-    if (tested.isNotEmpty) {
-      await _saveData();
-    }
+    if (tested.isNotEmpty) await _saveData();
   }
 
   void _openCustomSourcesDialog() {
     final controller = TextEditingController();
     showDialog(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              backgroundColor: const Color(0xFF1E1E1E),
-              title: const Text('مدیریت منابع دلخواه شما',
-                  textDirection: TextDirection.rtl, style: TextStyle(fontSize: 16)),
-              content: SizedBox(
-                width: double.maxFinite,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: controller,
-                      decoration: const InputDecoration(
-                        hintText: 'لینک سابسکریپشن یا گیت‌هاب را پیست کنید...',
-                        hintStyle: TextStyle(fontSize: 12),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton.icon(
-                        onPressed: () async {
-                          final url = controller.text.trim();
-                          if (url.startsWith('http') && !_customSources.contains(url)) {
-                            setState(() {
-                              _customSources.add(url);
-                            });
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF1E1E1E),
+          title: const Text('منابع دلخواه شما',
+              textDirection: TextDirection.rtl, style: TextStyle(fontSize: 16)),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: controller,
+                  decoration: const InputDecoration(
+                    hintText: 'لینک سابسکریپشن را وارد کنید...',
+                    hintStyle: TextStyle(fontSize: 12),
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: () async {
+                      final url = controller.text.trim();
+                      if (url.startsWith('http') && !_customSources.contains(url)) {
+                        setState(() => _customSources.add(url));
+                        setDialogState(() {});
+                        controller.clear();
+                        await _saveData();
+                      }
+                    },
+                    icon: const Icon(Icons.add),
+                    label: const Text('افزودن منبع'),
+                    style: ElevatedButton.styleFrom(backgroundColor: Colors.teal),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (_customSources.isEmpty)
+                  const Text('منبعی ثبت نشده است.',
+                      style: TextStyle(color: Colors.white54, fontSize: 12))
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 150),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: _customSources.length,
+                      itemBuilder: (c, i) => ListTile(
+                        dense: true,
+                        title: Text(_customSources[i],
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11)),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.delete, color: Colors.redAccent, size: 18),
+                          onPressed: () async {
+                            setState(() => _customSources.removeAt(i));
                             setDialogState(() {});
-                            controller.clear();
                             await _saveData();
-                          }
-                        },
-                        icon: const Icon(Icons.add),
-                        label: const Text('افزودن به لیست منابع'),
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.teal),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    if (_customSources.isEmpty)
-                      const Text('هنوز منبع شخصی اضافه نکرده‌اید.',
-                          style: TextStyle(color: Colors.white54, fontSize: 12))
-                    else
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 160),
-                        child: ListView.builder(
-                          shrinkWrap: true,
-                          itemCount: _customSources.length,
-                          itemBuilder: (c, i) => ListTile(
-                            dense: true,
-                            title: Text(
-                              _customSources[i],
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.delete, color: Colors.redAccent, size: 18),
-                              onPressed: () async {
-                                setState(() {
-                                  _customSources.removeAt(i);
-                                });
-                                setDialogState(() {});
-                                await _saveData();
-                              },
-                            ),
-                          ),
+                          },
                         ),
                       ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('بستن', style: TextStyle(color: Colors.tealAccent)),
-                ),
+                    ),
+                  ),
               ],
-            );
-          },
-        );
-      },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('بستن', style: TextStyle(color: Colors.tealAccent)),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -314,12 +298,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Color _getPingColor(int ping) {
-    if (ping < 350) return Colors.greenAccent;
-    if (ping < 700) return Colors.amberAccent;
-    return Colors.orangeAccent;
-  }
-
   @override
   Widget build(BuildContext context) {
     final visibleList = _filteredConfigs;
@@ -331,30 +309,27 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.playlist_add, color: Colors.cyanAccent),
-            tooltip: 'افزودن منبع دلخواه',
             onPressed: _openCustomSourcesDialog,
           ),
           if (_warpConfigs.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.vpn_key, color: Colors.purpleAccent),
-              tooltip: 'کپی همه WARP های اختصاصی',
               onPressed: () => _copyToClipboard(
                 _warpConfigs.map((e) => e.warpUri).join('\n'),
-                'تمام ${_warpConfigs.length} کانفیگ اختصاصی کپی شد!',
+                'تمام کانفیگ‌های اختصاصی کپی شد!',
               ),
             ),
           if (visibleList.isNotEmpty) ...[
             TextButton.icon(
-              onPressed: () {
-                final top5 = visibleList.take(5).map((e) => e.rawConfig).join('\n');
-                _copyToClipboard(top5, '۵ سرور برتر کپی شد!');
-              },
+              onPressed: () => _copyToClipboard(
+                visibleList.take(5).map((e) => e.rawConfig).join('\n'),
+                '۵ سرور برتر کپی شد!',
+              ),
               icon: const Icon(Icons.bolt, color: Colors.amberAccent, size: 18),
               label: const Text('۵ برتر', style: TextStyle(color: Colors.amberAccent)),
             ),
             IconButton(
               icon: const Icon(Icons.copy_all, color: Colors.greenAccent),
-              tooltip: 'کپی همه موارد',
               onPressed: () => _copyToClipboard(
                 visibleList.map((e) => e.rawConfig).join('\n'),
                 'تمام ${visibleList.length} سرور کپی شد!',
@@ -366,99 +341,76 @@ class _HomeScreenState extends State<HomeScreen> {
       body: Column(
         children: [
           Container(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(12),
             color: const Color(0xFF1A1A1A),
             child: Column(
               children: [
-                Text(
-                  _statusText,
-                  style: const TextStyle(fontSize: 13.5, color: Colors.white),
-                  textDirection: TextDirection.rtl,
-                  textAlign: TextAlign.center,
-                ),
+                Text(_statusText,
+                    style: const TextStyle(fontSize: 13, color: Colors.white),
+                    textDirection: TextDirection.rtl,
+                    textAlign: TextAlign.center),
                 if (_securityReport.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.verified_user, color: Colors.tealAccent, size: 15),
-                      const SizedBox(width: 5),
-                      Text(
-                        _securityReport,
-                        style: const TextStyle(fontSize: 12, color: Colors.tealAccent),
-                        textDirection: TextDirection.rtl,
-                      ),
-                    ],
-                  ),
+                  const SizedBox(height: 5),
+                  Text(_securityReport,
+                      style: const TextStyle(fontSize: 11.5, color: Colors.tealAccent),
+                      textDirection: TextDirection.rtl),
                 ],
                 if (_isWorking) ...[
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   LinearProgressIndicator(
                     value: _progress > 0 ? _progress : null,
                     backgroundColor: Colors.white12,
                     color: Colors.tealAccent,
                   ),
                 ],
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 SizedBox(
                   width: double.infinity,
-                  height: 44,
+                  height: 42,
                   child: ElevatedButton.icon(
                     onPressed: _isWorking ? null : _generateDedicatedWarp,
                     icon: const Icon(Icons.auto_awesome),
-                    label: const Text(
-                      'ساخت کانفیگ اختصاصی WARP (بدون نیاز به VPN)',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
-                    ),
+                    label: const Text('ساخت کانفیگ اختصاصی WARP (بدون VPN)',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
-                      foregroundColor: Colors.white,
-                    ),
+                        backgroundColor: Colors.deepPurple, foregroundColor: Colors.white),
                   ),
                 ),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
-                  height: 44,
+                  height: 42,
                   child: ElevatedButton.icon(
                     onPressed: _isWorking ? null : _startScanAndTest,
                     icon: const Icon(Icons.security),
-                    label: const Text(
-                      'شکار هوشمند از ۱۰۰ منبع + تست واقعی HTTP',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
-                    ),
+                    label: const Text('شکار هوشمند ۱۰۰ منبع + تست واقعی HTTP',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.teal,
-                      foregroundColor: Colors.white,
-                    ),
+                        backgroundColor: Colors.teal, foregroundColor: Colors.white),
                   ),
                 ),
               ],
             ),
           ),
-
           if (_warpConfigs.isNotEmpty)
             Container(
               color: const Color(0xFF201A2B),
-              padding: const EdgeInsets.symmetric(vertical: 6),
+              padding: const EdgeInsets.symmetric(vertical: 4),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                    child: Text(
-                      'کانفیگ‌های ۱۰۰٪ اختصاصی شما (ذخیره شده در حافظه):',
-                      style: TextStyle(
-                        color: Colors.purpleAccent,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
-                      ),
-                      textDirection: TextDirection.rtl,
-                    ),
+                    padding: EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+                    child: Text('کانفیگ‌های اختصاصی شما:',
+                        style: TextStyle(
+                            color: Colors.purpleAccent,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12),
+                        textDirection: TextDirection.rtl),
                   ),
                   ..._warpConfigs.map((w) => Card(
                         color: const Color(0xFF2A213A),
-                        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
                         child: ListTile(
                           dense: true,
                           leading: Chip(
@@ -466,30 +418,26 @@ class _HomeScreenState extends State<HomeScreen> {
                                 style: const TextStyle(fontSize: 11, color: Colors.white)),
                             backgroundColor: Colors.deepPurple,
                           ),
-                          title: Text('WARP اختصاصی  •  ${w.cleanIp}:${w.port}',
+                          title: Text('WARP • ${w.cleanIp}:${w.port}',
                               style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                           trailing: IconButton(
                             icon: const Icon(Icons.copy, color: Colors.purpleAccent),
-                            onPressed: () => _copyToClipboard(
-                              w.warpUri,
-                              'کانفیگ اختصاصی استاندارد کپی شد!',
-                            ),
+                            onPressed: () =>
+                                _copyToClipboard(w.warpUri, 'کانفیگ اختصاصی کپی شد!'),
                           ),
                         ),
                       )),
                 ],
               ),
             ),
-
           if (_allStableConfigs.isNotEmpty)
             Container(
-              height: 46,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               color: const Color(0xFF161616),
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 children: ['ALL', 'VLESS', 'TROJAN', 'VMESS', 'SS'].map((proto) {
-                  final isSelected = _selectedProtocol == proto;
                   final count = proto == 'ALL'
                       ? _allStableConfigs.length
                       : _allStableConfigs.where((c) => c.protocol == proto).length;
@@ -497,29 +445,26 @@ class _HomeScreenState extends State<HomeScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: ChoiceChip(
                       label: Text('$proto ($count)', style: const TextStyle(fontSize: 12)),
-                      selected: isSelected,
+                      selected: _selectedProtocol == proto,
                       selectedColor: Colors.teal,
-                      onSelected: (_) {
-                        setState(() {
-                          _selectedProtocol = proto;
-                        });
-                      },
+                      onSelected: (_) => setState(() => _selectedProtocol = proto),
                     ),
                   );
                 }).toList(),
               ),
             ),
-
           Expanded(
             child: ListView.builder(
               itemCount: visibleList.length,
               itemBuilder: (context, index) {
                 final item = visibleList[index];
-                final pingColor = _getPingColor(item.avgPingMs);
+                final pingColor = item.avgPingMs < 350
+                    ? Colors.greenAccent
+                    : (item.avgPingMs < 700 ? Colors.amberAccent : Colors.orangeAccent);
 
                 return Card(
                   color: const Color(0xFF1E1E1E),
-                  margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                   child: ListTile(
                     leading: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -528,22 +473,28 @@ class _HomeScreenState extends State<HomeScreen> {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: pingColor.withOpacity(0.5)),
                       ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '${item.avgPingMs} ms',
-                            style: TextStyle(
-                              color: pingColor,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
-                            ),
-                          ),
-                          Text(
-                            '±${item.jitterMs}',
-                            style: const TextStyle(color: Colors.white54, fontSize: 10),
-                          ),
-                        ],
-                      ),
+                      child: Text('${item.avgPingMs} ms',
+                          style: TextStyle(
+                              color: pingColor, fontWeight: FontWeight.bold, fontSize: 12)),
                     ),
-         
+                    title: Text(item.remark,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    subtitle: Text('${item.protocol} • #${index + 1} • ±${item.jitterMs}ms',
+                        style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.copy, color: Colors.white70),
+                      onPressed: () =>
+                          _copyToClipboard(item.rawConfig, 'کانفیگ "${item.remark}" کپی شد!'),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
