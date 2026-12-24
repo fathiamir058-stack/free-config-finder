@@ -40,14 +40,13 @@ class _HomeScreenState extends State<HomeScreen> {
   List<WarpConfigResult> _warpConfigs = [];
   List<String> _customSources = [];
 
-  bool _autoScanActive = false;
   bool _autoConnectDesired = false;
   bool _isScanningNow = false;
   int _currentServerIndex = 0;
   Timer? _watchdogTimer;
 
   double _progress = 0.0;
-  String _statusText = 'آماده اسکن خودکار و اتصال هوشمند';
+  String _statusText = 'آماده اسکن سریع و اتصال هوشمند';
   String _securityReport = '';
 
   @override
@@ -73,48 +72,39 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  // نگهبان خودکار: بررسی مداوم کیفیت اتصال و تعویض خودکار به سرور بعدی در صورت افت پینگ یا قطع شدن
   void _startWatchdog() {
-    _watchdogTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
-      if (!mounted) return;
+    _watchdogTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
+      if (!mounted || !_autoConnectDesired) return;
+      if (_allStableConfigs.isEmpty) return;
 
-      // اگر کاربر اتصال خودکار را روشن کرده باشد
-      if (_autoConnectDesired) {
-        if (_allStableConfigs.isEmpty) {
-          if (!_isScanningNow) _runBackgroundScanCycle();
-          return;
-        }
-
-        // اگر هنوز متصل نیست، وصل شو
-        if (_vpnStatus.state != 'CONNECTED') {
-          await _connectToIndex(_currentServerIndex);
-          return;
-        }
-
-        // بررسی پینگ واقعی سرور متصل فعلی
-        try {
-          final currentCfg = _allStableConfigs[_currentServerIndex % _allStableConfigs.length];
-          final parser = FlutterV2ray.parseFromURL(currentCfg.rawConfig);
-          final delay = await _v2ray
-              .getServerDelay(
-                config: parser.getFullConfiguration(),
-                url: 'http://connectivitycheck.gstatic.com/generate_204',
-              )
-              .timeout(const Duration(milliseconds: 4500), onTimeout: () => -1);
-
-          // اگر سرور فعلی قطع شد یا پینگش خیلی بالا رفت، خودکار برو سراغ سرور بعدی!
-          if (delay <= 0 || delay > 2200) {
-            _currentServerIndex = (_currentServerIndex + 1) % _allStableConfigs.length;
-            setState(() {
-              _statusText = 'افت کیفیت شناسایی شد؛ تعویض خودکار به سرور #${_currentServerIndex + 1}...';
-            });
-            await _connectToIndex(_currentServerIndex);
-          }
-        } catch (_) {}
-      } else if (_autoScanActive && !_isScanningNow && _vpnStatus.state != 'CONNECTED') {
-        // اگر حالت اسکن خودکار روشن است و VPN وصل نیست، صف را مدام تازه کن
-        _runBackgroundScanCycle();
+      if (_vpnStatus.state != 'CONNECTED') {
+        await _connectToIndex(_currentServerIndex);
+        return;
       }
+
+      try {
+        final currentCfg =
+            _allStableConfigs[_currentServerIndex % _allStableConfigs.length];
+        final parser = FlutterV2ray.parseFromURL(currentCfg.rawConfig);
+        final delay = await _v2ray
+            .getServerDelay(
+              config: parser.getFullConfiguration(),
+              url: 'http://cp.cloudflare.com/generate_204',
+            )
+            .timeout(const Duration(milliseconds: 4500), onTimeout: () => -1);
+
+        if (delay <= 0 || delay > 2500) {
+          _currentServerIndex =
+              (_currentServerIndex + 1) % _allStableConfigs.length;
+          if (mounted) {
+            setState(() {
+              _statusText =
+                  'تعویض خودکار به سرور #${_currentServerIndex + 1}...';
+            });
+          }
+          await _connectToIndex(_currentServerIndex);
+        }
+      } catch (_) {}
     });
   }
 
@@ -141,9 +131,12 @@ class _HomeScreenState extends State<HomeScreen> {
         proxyOnly: false,
       );
 
-      setState(() {
-        _statusText = 'متصل به سرور #${(index % _allStableConfigs.length) + 1}: ${target.remark}';
-      });
+      if (mounted) {
+        setState(() {
+          _statusText =
+              'متصل به سرور #${(index % _allStableConfigs.length) + 1}: ${target.remark}';
+        });
+      }
     } catch (_) {
       _currentServerIndex = (index + 1) % _allStableConfigs.length;
     }
@@ -153,7 +146,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_autoConnectDesired) {
       setState(() {
         _autoConnectDesired = false;
-        _statusText = 'اتصال خودکار توسط شما متوقف شد.';
+        _statusText = 'اتصال خودکار متوقف شد.';
       });
       if (_vpnStatus.state == 'CONNECTED') {
         await _v2ray.stopV2Ray();
@@ -163,25 +156,28 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _autoConnectDesired = true;
-      _autoScanActive = true;
-      _statusText = 'در حال آماده‌سازی و اتصال هوشمند...';
+      _statusText = 'در حال یافتن سریع‌ترین سرور و اتصال...';
     });
 
-    if (_allStableConfigs.isEmpty && !_isScanningNow) {
-      await _runBackgroundScanCycle();
-    }
-
-    if (_allStableConfigs.isNotEmpty && _autoConnectDesired) {
+    if (_allStableConfigs.isNotEmpty) {
       _currentServerIndex = 0;
       await _connectToIndex(0);
     }
+
+    if (!_isScanningNow) {
+      await _runFastScan();
+    }
   }
-  Future<void> _runBackgroundScanCycle() async {
+  Future<void> _runFastScan() async {
     if (_isScanningNow) return;
+    if (_vpnStatus.state == 'CONNECTED' && !_autoConnectDesired) {
+      await _v2ray.stopV2Ray();
+    }
+
     setState(() {
       _isScanningNow = true;
       _progress = 0.0;
-      _statusText = 'اسکن خودکار از استخر ۱۰۰ منبع در حال اجراست...';
+      _statusText = 'دریافت لیست سرورها از منابع...';
     });
 
     final rawConfigs = await ConfigCollector.fetchAllConfigs(
@@ -192,7 +188,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted) {
         setState(() {
           _isScanningNow = false;
-          _statusText = 'در انتظار اتصال اینترنت برای اسکن...';
+          _statusText = 'کانفیگی دریافت نشد؛ وضعیت اینترنت را بررسی کنید.';
         });
       }
       return;
@@ -201,7 +197,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) {
       setState(() {
         _securityReport =
-            '${ConfigCollector.activeSourcesUsed} منبع | ${rawConfigs.length} کانفیگ | ${ConfigCollector.blockedBySecurity} مسدود';
+            '${ConfigCollector.activeSourcesUsed} منبع | ${rawConfigs.length} سالم';
+        _statusText = 'تست موازی ۶تایی Xray در حال اجراست...';
       });
     }
 
@@ -212,39 +209,36 @@ class _HomeScreenState extends State<HomeScreen> {
         if (mounted) {
           setState(() {
             _progress = checked / total;
-            _statusText = 'اسکن خودکار: بررسی $checked از $total | سالم: $stable';
+            _statusText = 'بررسی $checked از $total | سالم: $stable';
           });
+        }
+      },
+      onServerFound: (foundItem) async {
+        if (!mounted) return;
+        final wasEmpty = _allStableConfigs.isEmpty;
+        setState(() {
+          _allStableConfigs.add(foundItem);
+          _allStableConfigs.sort((a, b) => a.avgPingMs.compareTo(b.avgPingMs));
+        });
+        // به محض پیدا شدن اولین سرور سالم، اگر دکمه اتصال هوشمند روشن بود، فوری وصل شو!
+        if (wasEmpty && _autoConnectDesired && _vpnStatus.state != 'CONNECTED') {
+          _currentServerIndex = 0;
+          await _connectToIndex(0);
         }
       },
     );
 
     if (!mounted) return;
     setState(() {
-      if (tested.isNotEmpty) {
-        // ترکیب سرورهای جدید با بهترین سرورهای قبلی بدون تکرار
-        final Map<String, TestedConfig> merged = {};
-        for (final item in tested) {
-          merged[item.rawConfig] = item;
-        }
-        for (final old in _allStableConfigs) {
-          merged.putIfAbsent(old.rawConfig, () => old);
-        }
-        final updatedList = merged.values.toList()
-          ..sort((a, b) => a.avgPingMs.compareTo(b.avgPingMs));
-        _allStableConfigs = updatedList.take(30).toList();
-      }
       _isScanningNow = false;
       _progress = 1.0;
       _statusText = _allStableConfigs.isEmpty
-          ? 'تلاش مجدد اسکن خودکار در چند لحظه دیگر...'
-          : '${_allStableConfigs.length} سرور تاییدشده در صف آماده است!';
+          ? 'سرور فعالی روی این نت یافت نشد؛ دوباره اسکن کنید.'
+          : 'اسکن کامل شد: ${_allStableConfigs.length} سرور تاییدشده آماده است!';
     });
 
     if (_allStableConfigs.isNotEmpty) {
       await _saveData();
-      if (_autoConnectDesired && _vpnStatus.state != 'CONNECTED') {
-        await _connectToIndex(0);
-      }
     }
   }
 
@@ -265,9 +259,7 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _warpConfigs = results;
       _isScanningNow = false;
-      _statusText = results.isEmpty
-          ? 'کلودفلر روی این نت پاسخ نداد؛ از دکمه اتصال هوشمند استفاده کنید.'
-          : '${results.length} کانفیگ اختصاصی WireGuard ساخته شد!';
+      _statusText = '${results.length} کانفیگ WARP ساخته شد!';
     });
 
     if (results.isNotEmpty) await _saveData();
@@ -365,10 +357,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Config Finder v8.0 Auto'),
+        title: const Text('Config Finder v8.5 Fast'),
         backgroundColor: const Color(0xFF1E1E1E),
         actions: [
-          if (_allStableConfigs.isNotEmpty)
+          if (_allStableConfigs.isNotEmpty) ...[
+            IconButton(
+              icon: const Icon(Icons.delete_sweep, color: Colors.orangeAccent),
+              tooltip: 'پاک کردن لیست قبلی',
+              onPressed: () {
+                setState(() => _allStableConfigs.clear());
+              },
+            ),
             IconButton(
               icon: const Icon(Icons.copy_all, color: Colors.greenAccent),
               onPressed: () => _copyToClipboard(
@@ -376,6 +375,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 'تمام ${_allStableConfigs.length} سرور کپی شد!',
               ),
             ),
+          ],
         ],
       ),
       body: Column(
@@ -395,14 +395,18 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(height: 6),
                   Text(
                     'متصل به اینترنت  |  ↓ ${_vpnStatus.downloadSpeed}  ↑ ${_vpnStatus.uploadSpeed}',
-                    style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 12),
+                    style: const TextStyle(
+                        color: Colors.greenAccent,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12),
                   ),
                 ],
                 if (_securityReport.isNotEmpty) ...[
                   const SizedBox(height: 5),
                   Text(
                     _securityReport,
-                    style: const TextStyle(fontSize: 11.5, color: Colors.tealAccent),
+                    style: const TextStyle(
+                        fontSize: 11.5, color: Colors.tealAccent),
                     textDirection: TextDirection.rtl,
                   ),
                 ],
@@ -415,19 +419,27 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ],
                 const SizedBox(height: 12),
-                // دکمه اصلی اتصال هوشمند + تعویض خودکار سرور
                 SizedBox(
                   width: double.infinity,
                   height: 48,
                   child: ElevatedButton.icon(
                     onPressed: _toggleSmartConnect,
-                    icon: Icon(_autoConnectDesired ? Icons.stop_circle : Icons.power_settings_new, size: 24),
+                    icon: Icon(
+                        _autoConnectDesired
+                            ? Icons.stop_circle
+                            : Icons.power_settings_new,
+                        size: 24),
                     label: Text(
-                      _autoConnectDesired ? 'قطع اتصال هوشمند' : 'اتصال هوشمند خودکار (Auto-Connect)',
-                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+                      _autoConnectDesired
+                          ? 'قطع اتصال هوشمند'
+                          : 'اتصال هوشمند خودکار (سریع)',
+                      style: const TextStyle(
+                          fontSize: 14.5, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: _autoConnectDesired ? Colors.redAccent : Colors.green.shade700,
+                      backgroundColor: _autoConnectDesired
+                          ? Colors.redAccent
+                          : Colors.green.shade700,
                       foregroundColor: Colors.white,
                     ),
                   ),
@@ -437,17 +449,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     Expanded(
                       child: ElevatedButton.icon(
-                        onPressed: () {
-                          setState(() => _autoScanActive = !_autoScanActive);
-                          if (_autoScanActive && !_isScanningNow) _runBackgroundScanCycle();
-                        },
-                        icon: Icon(_autoScanActive ? Icons.sync : Icons.radar, size: 18),
-                        label: Text(
-                          _autoScanActive ? 'اسکن خودکار: روشن' : 'شروع اسکن خودکار',
-                          style: const TextStyle(fontSize: 12),
-                        ),
+                        onPressed: _isScanningNow ? null : _runFastScan,
+                        icon: const Icon(Icons.radar, size: 18),
+                        label: const Text('اسکن سریع سرورها',
+                            style: TextStyle(fontSize: 12.5)),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: _autoScanActive ? Colors.teal : Colors.blueGrey.shade800,
+                          backgroundColor: Colors.teal,
                           foregroundColor: Colors.white,
                         ),
                       ),
@@ -455,9 +462,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: ElevatedButton.icon(
-                        onPressed: _isScanningNow ? null : _generateDedicatedWarp,
+                        onPressed:
+                            _isScanningNow ? null : _generateDedicatedWarp,
                         icon: const Icon(Icons.auto_awesome, size: 18),
-                        label: const Text('ساخت WARP اختصاصی', style: TextStyle(fontSize: 12)),
+                        label: const Text('ساخت WARP اختصاصی',
+                            style: TextStyle(fontSize: 12.5)),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.deepPurple,
                           foregroundColor: Colors.white,
@@ -474,18 +483,26 @@ class _HomeScreenState extends State<HomeScreen> {
               color: const Color(0xFF201A2B),
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Column(
-                children: _warpConfigs.take(2).map((w) => ListTile(
-                      dense: true,
-                      leading: Chip(
-                        label: Text('${w.pingMs} ms', style: const TextStyle(fontSize: 11)),
-                        backgroundColor: Colors.deepPurple,
-                      ),
-                      title: Text('WARP • ${w.cleanIp}:${w.port}', style: const TextStyle(fontSize: 12)),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.copy, color: Colors.purpleAccent, size: 18),
-                        onPressed: () => _copyToClipboard(w.warpUri, 'کانفیگ WARP کپی شد!'),
-                      ),
-                    )).toList(),
+                children: _warpConfigs
+                    .take(3)
+                    .map((w) => ListTile(
+                          dense: true,
+                          leading: Chip(
+                            label: Text('${w.pingMs} ms',
+                                style: const TextStyle(fontSize: 11)),
+                            backgroundColor: Colors.deepPurple,
+                          ),
+                          title: Text(
+                              '${w.warpUri.startsWith("wireguard://") ? "WireGuard Key" : "Hiddify WARP"} • ${w.cleanIp}:${w.port}',
+                              style: const TextStyle(fontSize: 12)),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.copy,
+                                color: Colors.purpleAccent, size: 18),
+                            onPressed: () => _copyToClipboard(
+                                w.warpUri, 'کانفیگ WARP کپی شد!'),
+                          ),
+                        ))
+                    .toList(),
               ),
             ),
           Expanded(
@@ -493,20 +510,50 @@ class _HomeScreenState extends State<HomeScreen> {
               itemCount: _allStableConfigs.length,
               itemBuilder: (context, index) {
                 final item = _allStableConfigs[index];
-                final isActive = _autoConnectDesired && (_currentServerIndex % _allStableConfigs.length) == index;
+                final isActive = _autoConnectDesired &&
+                    (_currentServerIndex % _allStableConfigs.length) == index;
                 return Card(
-                  color: isActive ? const Color(0xFF1B3B2B) : const Color(0xFF1E1E1E),
-                  margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  color: isActive
+                      ? const Color(0xFF1B3B2B)
+                      : const Color(0xFF1E1E1E),
+                  margin:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                   child: ListTile(
                     leading: Chip(
-                      label: Text('${item.avgPingMs} ms', style: const TextStyle(fontSize: 11, color: Colors.greenAccent)),
+                      label: Text('${item.avgPingMs} ms',
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.greenAccent)),
                       backgroundColor: Colors.black45,
                     ),
-                    title: Text(item.remark, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold)),
-                    subtitle: Text('${item.protocol} • صف خودکار #${index + 1}', style: const TextStyle(fontSize: 11.5, color: Colors.white54)),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.copy, color: Colors.white70, size: 20),
-                      onPressed: () => _copyToClipboard(item.rawConfig, 'کانفیگ کپی شد!'),
+                    title: Text(item.remark,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.bold)),
+                    subtitle: Text('${item.protocol} • رتبه #${index + 1}',
+                        style: const TextStyle(
+                            fontSize: 11.5, color: Colors.white54)),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.play_arrow,
+                              color: Colors.greenAccent, size: 22),
+                          onPressed: () {
+                            setState(() {
+                              _autoConnectDesired = true;
+                              _currentServerIndex = index;
+                            });
+                            _connectToIndex(index);
+                          },
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.copy,
+                              color: Colors.white70, size: 20),
+                          onPressed: () => _copyToClipboard(
+                              item.rawConfig, 'کانفیگ کپی شد!'),
+                        ),
+                      ],
                     ),
                   ),
                 );

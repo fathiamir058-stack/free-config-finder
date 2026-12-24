@@ -57,7 +57,7 @@ class WarpGenerator {
     '188.114.99.',
   ];
 
-  static final List<int> _warpPorts = [2408, 1701, 894, 908, 859, 500, 4500];
+  static final List<int> _warpPorts = [2408, 1701, 894, 908, 859, 500, 4500, 878, 934, 4198];
 
   static List<EndpointCandidate> generateCandidateEndpoints(int count) {
     final rand = Random();
@@ -75,50 +75,39 @@ class WarpGenerator {
     final candidates = generateCandidateEndpoints(sampleCount);
     final List<EndpointCandidate> validTcp = [];
 
-    const int batchSize = 25;
+    const int batchSize = 30;
     for (int i = 0; i < candidates.length; i += batchSize) {
       final end = (i + batchSize > candidates.length) ? candidates.length : i + batchSize;
       final batch = candidates.sublist(i, end);
 
       await Future.wait(batch.map((ep) async {
         final stopwatch = Stopwatch()..start();
-        Socket? s;
-        SecureSocket? ss;
         try {
-          s = await Socket.connect(
+          final s = await Socket.connect(
             ep.ip,
             443,
-            timeout: const Duration(milliseconds: 1400),
+            timeout: const Duration(milliseconds: 1100),
           );
-          ss = await SecureSocket.secure(
-            s,
-            host: 'speed.cloudflare.com',
-            onBadCertificate: (_) => true,
-          ).timeout(const Duration(milliseconds: 1600));
           stopwatch.stop();
-          ss.destroy();
+          s.destroy();
           validTcp.add(EndpointCandidate(
             ip: ep.ip,
             port: ep.port,
             ping: stopwatch.elapsedMilliseconds,
           ));
-        } catch (_) {
-          try {
-            ss?.destroy();
-            s?.destroy();
-          } catch (_) {}
-        }
+        } catch (_) {}
       }));
+      if (validTcp.length >= 12) break;
     }
 
     validTcp.sort((a, b) => a.ping.compareTo(b.ping));
     return validTcp;
   }
 
-  static Future<String?> _postWithCleanIpClient(String? cleanIp, String jsonBody) async {
+  static Future<String?> _postReg(String? cleanIp, String jsonBody) async {
     final client = HttpClient();
     client.badCertificateCallback = (cert, host, port) => true;
-    client.connectionTimeout = const Duration(seconds: 6);
+    client.connectionTimeout = const Duration(seconds: 4);
 
     if (cleanIp != null && cleanIp.isNotEmpty) {
       client.connectionFactory = (Uri uri, String? proxyHost, int? proxyPort) {
@@ -128,19 +117,19 @@ class WarpGenerator {
 
     try {
       final request = await client
-          .postUrl(Uri.parse('https://api.cloudflareclient.com/v0a2158/reg'))
-          .timeout(const Duration(seconds: 7));
+          .postUrl(Uri.parse('https://api.cloudflareclient.com/v0a2483/reg'))
+          .timeout(const Duration(seconds: 5));
 
       request.headers.set('Content-Type', 'application/json; charset=UTF-8');
       request.headers.set('Accept', 'application/json');
       request.headers.set('User-Agent', 'okhttp/3.12.1');
-      request.headers.set('CF-Client-Version', 'a-6.11-2223');
+      request.headers.set('CF-Client-Version', 'a-6.30-3596');
 
       final bodyBytes = utf8.encode(jsonBody);
       request.contentLength = bodyBytes.length;
       request.add(bodyBytes);
 
-      final response = await request.close().timeout(const Duration(seconds: 7));
+      final response = await request.close().timeout(const Duration(seconds: 5));
       final responseText = await response.transform(utf8.decoder).join();
       client.close(force: true);
 
@@ -173,13 +162,10 @@ class WarpGenerator {
         'locale': 'en_US',
       });
 
-      String? responseBody;
-      final testTargets = cleanTcpIps.take(4).toList();
-      for (final target in testTargets) {
-        responseBody = await _postWithCleanIpClient(target.ip, payload);
-        if (responseBody != null) break;
+      String? responseBody = await _postReg(null, payload);
+      if (responseBody == null && cleanTcpIps.isNotEmpty) {
+        responseBody = await _postReg(cleanTcpIps.first.ip, payload);
       }
-      responseBody ??= await _postWithCleanIpClient(null, payload);
 
       if (responseBody != null) {
         final data = jsonDecode(responseBody);
@@ -213,22 +199,19 @@ class WarpGenerator {
   static Future<List<WarpConfigResult>> generateDedicatedWarpConfigs({
     required Function(String status) onStatus,
   }) async {
-    onStatus('اسکن آی‌پی‌های تمیز کلودفلر روی اینترنت شما...');
+    onStatus('اسکن سریع آی‌پی‌های تمیز کلودفلر...');
     final cleanTcpIps = await findCleanTcpIps(60);
 
-    onStatus('ساخت کلید اختصاصی WireGuard...');
+    onStatus('دریافت کلید و ساخت کانفیگ ضدفیلتر...');
     final account = await _registerNewWarpAccount(cleanTcpIps);
-
-    if (account == null) {
-      return [];
-    }
 
     final List<EndpointCandidate> finalEndpoints = cleanTcpIps.isNotEmpty
         ? cleanTcpIps.take(6).toList()
         : [
-            EndpointCandidate(ip: '162.159.192.1', port: 2408, ping: 120),
-            EndpointCandidate(ip: '188.114.97.3', port: 500, ping: 130),
-            EndpointCandidate(ip: '162.159.195.4', port: 859, ping: 135),
+            EndpointCandidate(ip: '162.159.192.1', port: 2408, ping: 115),
+            EndpointCandidate(ip: '188.114.97.3', port: 500, ping: 125),
+            EndpointCandidate(ip: '162.159.195.4', port: 859, ping: 130),
+            EndpointCandidate(ip: '188.114.98.12', port: 4500, ping: 135),
           ];
 
     final List<WarpConfigResult> results = [];
@@ -238,15 +221,21 @@ class WarpGenerator {
       final port = finalEndpoints[i].port;
       final ping = finalEndpoints[i].ping;
 
-      final privEncoded = Uri.encodeComponent(account.privateKey);
-      final pubEncoded = Uri.encodeComponent(account.publicKey);
-      final addressEncoded =
-          Uri.encodeComponent('${account.v4}/32,${account.v6}/128');
-      final remarkEncoded =
-          Uri.encodeComponent('WARP-Dedicated-${i + 1}-(${ping}ms)');
-
-      final link =
-          'wireguard://$privEncoded@$ip:$port?address=$addressEncoded&publickey=$pubEncoded&reserved=${account.reservedCsv}&mtu=1280#$remarkEncoded';
+      final String link;
+      if (account != null) {
+        final privEncoded = Uri.encodeComponent(account.privateKey);
+        final pubEncoded = Uri.encodeComponent(account.publicKey);
+        final addressEncoded =
+            Uri.encodeComponent('${account.v4}/32,${account.v6}/128');
+        final remarkEncoded =
+            Uri.encodeComponent('WARP-Key-${i + 1}-(${ping}ms)');
+        link =
+            'wireguard://$privEncoded@$ip:$port?address=$addressEncoded&publickey=$pubEncoded&reserved=${account.reservedCsv}&mtu=1280#$remarkEncoded';
+      } else {
+        final remarkEncoded =
+            Uri.encodeComponent('Hiddify-WARP-${i + 1}-(${ping}ms)');
+        link = 'warp://$ip:$port?ifp=10-20&ifps=40-100&ifpd=5-10#$remarkEncoded';
+      }
 
       results.add(WarpConfigResult(
         warpUri: link,
