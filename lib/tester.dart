@@ -50,11 +50,20 @@ class ConfigTester {
     return '';
   }
 
+  static int _score(String link) {
+    final l = link.toLowerCase();
+    if (l.contains('reality')) return 3;
+    if ((l.startsWith('vless://') || l.startsWith('trojan://')) &&
+        (l.contains('ws') || l.contains('grpc') || l.contains(':443') || l.contains(':8443') || l.contains(':2053') || l.contains(':2083'))) {
+      return 2;
+    }
+    return 1;
+  }
+
   static Future<bool> _tcpOk(String hp) async {
     try {
       final p = hp.split(':');
-      final s = await Socket.connect(p[0], int.parse(p[1]),
-          timeout: const Duration(milliseconds: 1100));
+      final s = await Socket.connect(p[0], int.parse(p[1]), timeout: const Duration(milliseconds: 750));
       s.destroy();
       return true;
     } catch (_) {
@@ -69,59 +78,55 @@ class ConfigTester {
     required Function(TestedConfig found) onServerFound,
   }) async {
     final List<TestedConfig> verified = [];
-    final prioritized = [
-      ...rawConfigs.where((c) => c.contains('reality')),
-      ...rawConfigs.where((c) =>
-          (c.startsWith('vless://') || c.startsWith('trojan://')) &&
-          !c.contains('reality')),
-      ...rawConfigs.where(
-          (c) => !c.startsWith('vless://') && !c.startsWith('trojan://')),
-    ];
+    final sorted = List<String>.from(rawConfigs)..sort((a, b) => _score(b).compareTo(_score(a)));
 
     final Map<String, int> seen = {};
     final List<String> pool = [];
-    for (final link in prioritized) {
+    for (final link in sorted) {
       final hp = _hostPort(link);
       if (hp.isEmpty || (seen[hp] ?? 0) >= 2) continue;
       seen[hp] = (seen[hp] ?? 0) + 1;
       pool.add(link);
-      if (pool.length >= 300) break;
+      if (pool.length >= 240) break;
     }
 
     final List<String> alive = [];
-    for (int i = 0; i < pool.length; i += 50) {
-      final end = (i + 50 > pool.length) ? pool.length : i + 50;
+    for (int i = 0; i < pool.length; i += 60) {
+      final end = (i + 60 > pool.length) ? pool.length : i + 60;
       await Future.wait(pool.sublist(i, end).map((link) async {
         if (await _tcpOk(_hostPort(link))) alive.add(link);
       }));
       onProgress(end, pool.length, verified.length);
-      if (alive.length >= 90) break;
+      if (alive.length >= 60) break;
     }
 
-    final targets = alive.take(90).toList();
-    for (int i = 0; i < targets.length; i++) {
-      final link = targets[i];
+    for (int i = 0; i < alive.length; i++) {
+      final link = alive[i];
       try {
         final cfg = FlutterV2ray.parseFromURL(link).getFullConfiguration();
-        final ms = await v2rayEngine
-            .getServerDelay(
-                config: cfg, url: 'http://cp.cloudflare.com/generate_204')
-            .timeout(const Duration(seconds: 8), onTimeout: () => -1);
-        if (ms > 0 && ms < 4500) {
-          final proto = link.split('://').first.toUpperCase();
-          final item = TestedConfig(
-            rawConfig: link,
-            protocol: proto,
-            remark: _extractRemark(link, proto),
-            avgPingMs: ms,
-            jitterMs: 0,
-            tlsVerified: true,
-          );
-          verified.add(item);
-          onServerFound(item);
+        final ms1 = await v2rayEngine
+            .getServerDelay(config: cfg, url: 'http://cp.cloudflare.com/generate_204')
+            .timeout(const Duration(milliseconds: 3500), onTimeout: () => -1);
+        if (ms1 > 0 && ms1 < 3500) {
+          final ms2 = await v2rayEngine
+              .getServerDelay(config: cfg, url: 'http://cp.cloudflare.com/generate_204')
+              .timeout(const Duration(milliseconds: 3000), onTimeout: () => -1);
+          if (ms2 > 0 && ms2 < 3500) {
+            final proto = link.split('://').first.toUpperCase();
+            final item = TestedConfig(
+              rawConfig: link,
+              protocol: proto,
+              remark: _extractRemark(link, proto),
+              avgPingMs: (ms1 + ms2) ~/ 2,
+              jitterMs: (ms1 - ms2).abs(),
+              tlsVerified: true,
+            );
+            verified.add(item);
+            onServerFound(item);
+          }
         }
       } catch (_) {}
-      onProgress(i + 1, targets.length, verified.length);
+      onProgress(i + 1, alive.length, verified.length);
       if (verified.length >= 6) break;
     }
 

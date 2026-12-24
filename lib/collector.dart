@@ -1,6 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
-import 'package:http/http.dart' as http;
 import 'security.dart';
 
 class ConfigCollector {
@@ -9,87 +10,84 @@ class ConfigCollector {
   static int activeSourcesUsed = 0;
 
   static final List<String> _sourcePool = [
-    'https://cdn.jsdelivr.net/gh/yebekhe/TVC@main/subscriptions/xray/normal/reality',
-    'https://cdn.jsdelivr.net/gh/yebekhe/TVC@main/subscriptions/xray/normal/vless',
-    'https://cdn.jsdelivr.net/gh/yebekhe/TVC@main/subscriptions/xray/normal/trojan',
-    'https://cdn.jsdelivr.net/gh/barry-far/V2ray-Config@main/Splitted-By-Protocol/vless.txt',
-    'https://cdn.jsdelivr.net/gh/barry-far/V2ray-Config@main/Splitted-By-Protocol/trojan.txt',
-    'https://cdn.jsdelivr.net/gh/MahsaNetConfigTopic/config@main/xray_final.txt',
-    'https://fastly.jsdelivr.net/gh/soroushmirzaei/telegram-configs-collector@main/protocols/reality',
-    'https://fastly.jsdelivr.net/gh/soroushmirzaei/telegram-configs-collector@main/protocols/vless',
-    'https://fastly.jsdelivr.net/gh/soroushmirzaei/telegram-configs-collector@main/protocols/trojan',
-    'https://cdn.jsdelivr.net/gh/mahdibland/V2RayAggregator@master/sub/splitted/vless.txt',
-    'https://cdn.jsdelivr.net/gh/mahdibland/V2RayAggregator@master/sub/splitted/trojan.txt',
-    'https://cdn.jsdelivr.net/gh/Epodonios/v2ray-configs@main/Splitted-By-Protocol/vless.txt',
-    'https://cdn.jsdelivr.net/gh/Epodonios/v2ray-configs@main/Splitted-By-Protocol/trojan.txt',
-    'https://fastly.jsdelivr.net/gh/NiREvil/vless@main/sub/SSTime',
-    'https://fastly.jsdelivr.net/gh/youfoundamin/V2rayCollector@main/vless_tested.txt',
-    'https://cdn.jsdelivr.net/gh/youfoundamin/V2rayCollector@main/trojan_tested.txt',
-    'https://cdn.jsdelivr.net/gh/MhdiTaheri/V2rayCollector@main/sub/vless',
-    'https://cdn.jsdelivr.net/gh/MhdiTaheri/V2rayCollector@main/sub/trojan',
-    'https://cdn.jsdelivr.net/gh/Kwinshadow/TelegramV2rayCollector@main/sublinks/vless.txt',
-    'https://cdn.jsdelivr.net/gh/Surfboardv2ray/TGParse@main/splitted/vless',
-    'https://cdn.jsdelivr.net/gh/V2RayRoot/V2RayConfig@main/Config/vless.txt',
-    'https://cdn.jsdelivr.net/gh/iranramona/Free-V2ray-Configs@main/Sub1.txt',
-    'https://cdn.jsdelivr.net/gh/amirparsa-gh/V2ray-Configs@main/Sub1.txt',
-    'https://fastly.jsdelivr.net/gh/hamedcode/port-based-v2ray-configs@main/sub/vless.txt',
-    'https://cdn.jsdelivr.net/gh/Leon406/SubCrawler@main/sub/share/vless',
-    'https://cdn.jsdelivr.net/gh/MrPooyaX/SansorchiVPN@main/Sub.txt',
-    'https://cdn.jsdelivr.net/gh/peasoft/NoMoreWalls@master/list.txt',
-    'https://cdn.jsdelivr.net/gh/Pawdroid/Free-servers@main/sub',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mci/sub_1.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mtn/sub_1.txt',
+    'https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/reality',
+    'https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/vless',
+    'https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/trojan',
+    'https://raw.githubusercontent.com/yebekhe/TVC/main/subscriptions/xray/normal/reality',
+    'https://raw.githubusercontent.com/yebekhe/TVC/main/subscriptions/xray/normal/vless',
+    'https://raw.githubusercontent.com/barry-far/V2ray-Config/main/Splitted-By-Protocol/vless.txt',
+    'https://raw.githubusercontent.com/barry-far/V2ray-Config/main/Splitted-By-Protocol/trojan.txt',
+    'https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/vless.txt',
+    'https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/splitted/vless.txt',
+    'https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/vless',
   ];
+
+  static Future<String> _fastFetch(String url) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 3)
+      ..badCertificateCallback = (_, __, ___) => true;
+    try {
+      final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 3));
+      req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
+      final res = await req.close().timeout(const Duration(seconds: 3));
+      if (res.statusCode != 200) return '';
+      final bytes = await res.fold<List<int>>([], (a, b) => a..addAll(b)).timeout(const Duration(seconds: 3));
+      return utf8.decode(bytes, allowMalformed: true);
+    } catch (_) {
+      return '';
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static List<String> _extractLinks(String raw) {
+    var text = raw.trim();
+    if (text.isEmpty) return [];
+    if (!text.contains('://')) {
+      try {
+        final norm = base64.normalize(text.replaceAll(RegExp(r'\s+'), ''));
+        text = utf8.decode(base64Decode(norm), allowMalformed: true);
+      } catch (_) {}
+    }
+    return text
+        .split(RegExp(r'[\r\n]+'))
+        .map((e) => e.trim())
+        .where((e) => e.startsWith('vless://') || e.startsWith('trojan://') || e.startsWith('vmess://') || e.startsWith('ss://'))
+        .toList();
+  }
 
   static Future<List<String>> fetchAllConfigs({
     List<String> customSources = const [],
   }) async {
-    final Set<String> safeUniqueConfigs = {};
+    final Set<String> safeUnique = {};
     totalScannedRaw = 0;
     blockedBySecurity = 0;
 
-    final shuffledPool = List<String>.from(_sourcePool)..shuffle(Random());
-    final selectedPool = shuffledPool.take(14).toList();
-    final finalTargets = <String>{...customSources, ...selectedPool}.toList();
-    activeSourcesUsed = finalTargets.length;
+    final pool = List<String>.from(_sourcePool)..shuffle(Random());
+    final targets = <String>{...customSources, ...pool.take(10)}.toList();
+    activeSourcesUsed = targets.length;
 
-    await Future.wait(finalTargets.map((url) async {
-      try {
-        final response = await http.get(
-          Uri.parse(url),
-          headers: {'User-Agent': 'Mozilla/5.0 (Android 14; Mobile)'},
-        ).timeout(const Duration(seconds: 7));
-
-        if (response.statusCode == 200) {
-          String rawData =
-              utf8.decode(response.bodyBytes, allowMalformed: true).trim();
-          if (!rawData.contains('://')) {
-            try {
-              final normalized =
-                  base64.normalize(rawData.replaceAll(RegExp(r'\s+'), ''));
-              rawData = utf8.decode(base64.decode(normalized));
-            } catch (_) {}
-          }
-
-          final lines = rawData.split(RegExp(r'\r?\n'));
-          for (var line in lines) {
-            final cleanLine = line.trim();
-            if (cleanLine.startsWith('vless://') ||
-                cleanLine.startsWith('trojan://') ||
-                cleanLine.startsWith('vmess://') ||
-                cleanLine.startsWith('ss://')) {
-              totalScannedRaw++;
-              if (SecurityScanner.isSafeAndValid(cleanLine)) {
-                safeUniqueConfigs.add(cleanLine);
-              } else {
-                blockedBySecurity++;
-              }
-            }
-          }
-        }
-      } catch (_) {}
+    final results = await Future.wait(targets.map((url) async {
+      var body = await _fastFetch(url);
+      if (body.isEmpty && url.startsWith('https://raw.githubusercontent.com/')) {
+        final mirror = url.replaceFirst('https://raw.githubusercontent.com/', 'https://raw.gitmirror.com/');
+        body = await _fastFetch(mirror);
+      }
+      return _extractLinks(body);
     }));
 
-    final resultList = safeUniqueConfigs.toList();
-    resultList.shuffle();
-    return resultList;
+    for (final list in results) {
+      for (final link in list) {
+        totalScannedRaw++;
+        if (SecurityScanner.isSafeAndValid(link)) {
+          safeUnique.add(link);
+        } else {
+          blockedBySecurity++;
+        }
+      }
+    }
+    return safeUnique.toList();
   }
 }
