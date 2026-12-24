@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'collector.dart';
 import 'tester.dart';
 import 'warp_generator.dart';
@@ -33,11 +35,91 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   List<TestedConfig> _allStableConfigs = [];
   List<WarpConfigResult> _warpConfigs = [];
+  List<String> _customSources = [];
   String _selectedProtocol = 'ALL';
   bool _isWorking = false;
   double _progress = 0.0;
-  String _statusText = 'آماده ساخت کانفیگ اختصاصی WARP یا اسکن منابع عمومی';
+  String _statusText = 'آماده ساخت کانفیگ اختصاصی یا اسکن هوشمند ۱۰۰ منبع';
   String _securityReport = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedData();
+  }
+
+  Future<void> _loadSavedData() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedCustom = prefs.getStringList('custom_sources') ?? [];
+      final savedWarpJson = prefs.getStringList('saved_warp') ?? [];
+      final savedPublicJson = prefs.getStringList('saved_public') ?? [];
+
+      final loadedWarp = <WarpConfigResult>[];
+      for (final item in savedWarpJson) {
+        final d = jsonDecode(item);
+        loadedWarp.add(WarpConfigResult(
+          warpUri: d['uri'] ?? '',
+          cleanIp: d['ip'] ?? '',
+          port: d['port'] ?? 2408,
+          pingMs: d['ping'] ?? 0,
+        ));
+      }
+
+      final loadedPublic = <TestedConfig>[];
+      for (final item in savedPublicJson) {
+        final d = jsonDecode(item);
+        loadedPublic.add(TestedConfig(
+          rawConfig: d['raw'] ?? '',
+          protocol: d['proto'] ?? 'VLESS',
+          remark: d['remark'] ?? 'Server',
+          avgPingMs: d['ping'] ?? 0,
+          jitterMs: d['jitter'] ?? 0,
+          tlsVerified: d['tls'] ?? true,
+        ));
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _customSources = savedCustom;
+        _warpConfigs = loadedWarp;
+        _allStableConfigs = loadedPublic;
+        if (loadedWarp.isNotEmpty || loadedPublic.isNotEmpty) {
+          _statusText =
+              'بازیابی از حافظه: ${loadedWarp.length} اختصاصی  |  ${loadedPublic.length} عمومی';
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveData() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('custom_sources', _customSources);
+
+      final warpJson = _warpConfigs
+          .map((w) => jsonEncode({
+                'uri': w.warpUri,
+                'ip': w.cleanIp,
+                'port': w.port,
+                'ping': w.pingMs,
+              }))
+          .toList();
+      await prefs.setStringList('saved_warp', warpJson);
+
+      final publicJson = _allStableConfigs
+          .map((c) => jsonEncode({
+                'raw': c.rawConfig,
+                'proto': c.protocol,
+                'remark': c.remark,
+                'ping': c.avgPingMs,
+                'jitter': c.jitterMs,
+                'tls': c.tlsVerified,
+              }))
+          .toList();
+      await prefs.setStringList('saved_public', publicJson);
+    } catch (_) {}
+  }
 
   List<TestedConfig> get _filteredConfigs {
     if (_selectedProtocol == 'ALL') return _allStableConfigs;
@@ -69,9 +151,13 @@ class _HomeScreenState extends State<HomeScreen> {
       _isWorking = false;
       _progress = 1.0;
       _statusText = results.isEmpty
-          ? 'ارتباط با کلودفلر برقرار نشد! دوباره تلاش کنید.'
-          : '${results.length} کانفیگ ۱۰۰٪ اختصاصی استاندارد (WireGuard) ساخته شد!';
+          ? 'ارتباط با کلودفلر برقرار نشد! یک بار دیگر تلاش کنید.'
+          : '${results.length} کانفیگ ۱۰۰٪ اختصاصی ساخته و در حافظه ذخیره شد!';
     });
+
+    if (results.isNotEmpty) {
+      await _saveData();
+    }
   }
 
   Future<void> _startScanAndTest() async {
@@ -80,10 +166,12 @@ class _HomeScreenState extends State<HomeScreen> {
       _progress = 0.0;
       _allStableConfigs = [];
       _securityReport = '';
-      _statusText = 'مرحله ۱: جستجو در منابع و اسکن امنیتی...';
+      _statusText = 'مرحله ۱: نمونه‌برداری هوشمند از ۱۰۰ منبع + اسکن امنیتی...';
     });
 
-    final rawConfigs = await ConfigCollector.fetchAllConfigs();
+    final rawConfigs = await ConfigCollector.fetchAllConfigs(
+      customSources: _customSources,
+    );
 
     if (rawConfigs.isEmpty) {
       setState(() {
@@ -95,8 +183,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _securityReport =
-          'اسکن امنیتی: ${rawConfigs.length} سالم  |  ${ConfigCollector.blockedBySecurity} مشکوک مسدود شد';
-      _statusText = 'مرحله ۲: تست پایداری ۳ مرحله‌ای و TLS روی اینترنت شما...';
+          '${ConfigCollector.activeSourcesUsed} منبع فعال  |  ${rawConfigs.length} سالم  |  ${ConfigCollector.blockedBySecurity} مسدود شد';
+      _statusText = 'مرحله ۲: تست واقعی HTTP + تزریق آی‌پی تمیز سازگار...';
     });
 
     final tested = await ConfigTester.testConfigs(
@@ -105,7 +193,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (!mounted) return;
         setState(() {
           _progress = checked / total;
-          _statusText = 'بررسی شده: $checked از $total  |  سرورهای پایدار: $stable';
+          _statusText = 'بررسی شده: $checked از $total  |  سرورهای سالم: $stable';
         });
       },
     );
@@ -116,8 +204,103 @@ class _HomeScreenState extends State<HomeScreen> {
       _progress = 1.0;
       _statusText = tested.isEmpty
           ? 'سروری با پایداری بالا روی این اینترنت پاسخ نداد.'
-          : '${tested.length} سرور عمومی پایدار آماده استفاده است!';
+          : '${tested.length} سرور سالم پیدا و در حافظه ذخیره شد!';
     });
+
+    if (tested.isNotEmpty) {
+      await _saveData();
+    }
+  }
+
+  void _openCustomSourcesDialog() {
+    final controller = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              backgroundColor: const Color(0xFF1E1E1E),
+              title: const Text('مدیریت منابع دلخواه شما',
+                  textDirection: TextDirection.rtl, style: TextStyle(fontSize: 16)),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: controller,
+                      decoration: const InputDecoration(
+                        hintText: 'لینک سابسکریپشن یا گیت‌هاب را پیست کنید...',
+                        hintStyle: TextStyle(fontSize: 12),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: () async {
+                          final url = controller.text.trim();
+                          if (url.startsWith('http') && !_customSources.contains(url)) {
+                            setState(() {
+                              _customSources.add(url);
+                            });
+                            setDialogState(() {});
+                            controller.clear();
+                            await _saveData();
+                          }
+                        },
+                        icon: const Icon(Icons.add),
+                        label: const Text('افزودن به لیست منابع'),
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.teal),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    if (_customSources.isEmpty)
+                      const Text('هنوز منبع شخصی اضافه نکرده‌اید.',
+                          style: TextStyle(color: Colors.white54, fontSize: 12))
+                    else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 160),
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: _customSources.length,
+                          itemBuilder: (c, i) => ListTile(
+                            dense: true,
+                            title: Text(
+                              _customSources[i],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete, color: Colors.redAccent, size: 18),
+                              onPressed: () async {
+                                setState(() {
+                                  _customSources.removeAt(i);
+                                });
+                                setDialogState(() {});
+                                await _saveData();
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('بستن', style: TextStyle(color: Colors.tealAccent)),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   void _copyToClipboard(String text, String message) {
@@ -132,8 +315,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Color _getPingColor(int ping) {
-    if (ping < 300) return Colors.greenAccent;
-    if (ping < 650) return Colors.amberAccent;
+    if (ping < 350) return Colors.greenAccent;
+    if (ping < 700) return Colors.amberAccent;
     return Colors.orangeAccent;
   }
 
@@ -143,9 +326,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Config Finder v5.0'),
+        title: const Text('Config Finder v6.0'),
         backgroundColor: const Color(0xFF1E1E1E),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.playlist_add, color: Colors.cyanAccent),
+            tooltip: 'افزودن منبع دلخواه',
+            onPressed: _openCustomSourcesDialog,
+          ),
           if (_warpConfigs.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.vpn_key, color: Colors.purpleAccent),
@@ -159,7 +347,7 @@ class _HomeScreenState extends State<HomeScreen> {
             TextButton.icon(
               onPressed: () {
                 final top5 = visibleList.take(5).map((e) => e.rawConfig).join('\n');
-                _copyToClipboard(top5, '۵ سرور برتر و پایدارتر کپی شد!');
+                _copyToClipboard(top5, '۵ سرور برتر کپی شد!');
               },
               icon: const Icon(Icons.bolt, color: Colors.amberAccent, size: 18),
               label: const Text('۵ برتر', style: TextStyle(color: Colors.amberAccent)),
@@ -236,7 +424,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPressed: _isWorking ? null : _startScanAndTest,
                     icon: const Icon(Icons.security),
                     label: const Text(
-                      'شکار و اسکن سرورهای عمومی (VLESS / Trojan)',
+                      'شکار هوشمند از ۱۰۰ منبع + تست واقعی HTTP',
                       style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
@@ -259,7 +447,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                     child: Text(
-                      'کانفیگ‌های ۱۰۰٪ اختصاصی شما (قابل اجرا در V2RayNG و Hiddify):',
+                      'کانفیگ‌های ۱۰۰٪ اختصاصی شما (ذخیره شده در حافظه):',
                       style: TextStyle(
                         color: Colors.purpleAccent,
                         fontWeight: FontWeight.bold,
@@ -284,7 +472,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             icon: const Icon(Icons.copy, color: Colors.purpleAccent),
                             onPressed: () => _copyToClipboard(
                               w.warpUri,
-                              'کانفیگ اختصاصی استاندارد کپی شد! در V2RayNG یا Hiddify پیست کنید.',
+                              'کانفیگ اختصاصی استاندارد کپی شد!',
                             ),
                           ),
                         ),
@@ -358,30 +546,4 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                     ),
-                    title: Text(
-                      item.remark,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                    ),
-                    subtitle: Text(
-                      '${item.protocol}  •  رتبه #${index + 1}  •  نوسان ${item.jitterMs}ms',
-                      style: const TextStyle(color: Colors.white54, fontSize: 12),
-                    ),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.copy, color: Colors.white70),
-                      onPressed: () => _copyToClipboard(
-                        item.rawConfig,
-                        'کانفیگ "${item.remark}" کپی شد!',
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
+         
