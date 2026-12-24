@@ -22,83 +22,43 @@ class TestedConfig {
 }
 
 class ConfigTester {
-  static String _extractProtocol(String link) {
-    return link.split('://').first.toUpperCase();
-  }
-
-  static String _extractRemark(String link, String protocol) {
+  static String _extractRemark(String link, String proto) {
     try {
       if (link.startsWith('vmess://')) {
-        final b64 = link.substring(8).trim();
-        final decoded = utf8.decode(base64.decode(base64.normalize(b64)));
-        final jsonMap = json.decode(decoded);
-        final ps = jsonMap['ps']?.toString() ?? '';
+        final b64 = base64.normalize(link.substring(8).trim());
+        final map = json.decode(utf8.decode(base64.decode(b64)));
+        final ps = map['ps']?.toString() ?? '';
         if (ps.isNotEmpty) return ps;
       } else {
-        final uri = Uri.parse(link);
-        if (uri.fragment.isNotEmpty) {
-          return Uri.decodeComponent(uri.fragment);
-        }
+        final frag = Uri.parse(link).fragment;
+        if (frag.isNotEmpty) return Uri.decodeComponent(frag);
       }
     } catch (_) {}
-    return '$protocol Server';
+    return '$proto Server';
   }
 
-  // تست سریع اتصال واقعی سوکت و TLS برای جدا کردن سرورهای زنده از بین ۶۰۰ کانفیگ
-  static Future<int> _fastSocketCheck(String link) async {
-    Socket? socket;
-    SecureSocket? secureSocket;
-    final sw = Stopwatch()..start();
+  static String _hostPort(String link) {
     try {
-      String host = '';
-      int port = 0;
-      String sni = '';
-      bool hasTls = false;
-
       if (link.startsWith('vmess://')) {
-        final b64 = link.substring(8).trim();
-        final decoded = utf8.decode(base64.decode(base64.normalize(b64)));
-        final jsonMap = json.decode(decoded);
-        host = jsonMap['add']?.toString() ?? '';
-        port = int.tryParse(jsonMap['port']?.toString() ?? '') ?? 0;
-        hasTls = jsonMap['tls']?.toString() == 'tls';
-        sni = jsonMap['sni']?.toString() ?? (jsonMap['host']?.toString() ?? host);
-      } else {
-        final uri = Uri.parse(link);
-        host = uri.host;
-        port = uri.port;
-        final sec = uri.queryParameters['security'] ?? '';
-        hasTls = sec == 'tls' || sec == 'reality' || link.startsWith('trojan://');
-        sni = uri.queryParameters['sni'] ?? (uri.queryParameters['host'] ?? host);
+        final b64 = base64.normalize(link.substring(8).trim());
+        final map = json.decode(utf8.decode(base64.decode(b64)));
+        return '${map['add']}:${map['port']}';
       }
+      final u = Uri.parse(link);
+      if (u.host.isNotEmpty && u.port > 0) return '${u.host}:${u.port}';
+    } catch (_) {}
+    return '';
+  }
 
-      if (host.isEmpty || port <= 0) return -1;
-
-      socket = await Socket.connect(
-        host,
-        port,
-        timeout: const Duration(milliseconds: 1600),
-      );
-
-      if (hasTls && sni.isNotEmpty) {
-        secureSocket = await SecureSocket.secure(
-          socket,
-          host: sni,
-          onBadCertificate: (_) => true,
-        ).timeout(const Duration(milliseconds: 1800));
-        sw.stop();
-        secureSocket.destroy();
-      } else {
-        sw.stop();
-        socket.destroy();
-      }
-      return sw.elapsedMilliseconds;
+  static Future<bool> _tcpOk(String hp) async {
+    try {
+      final p = hp.split(':');
+      final s = await Socket.connect(p[0], int.parse(p[1]),
+          timeout: const Duration(milliseconds: 1100));
+      s.destroy();
+      return true;
     } catch (_) {
-      try {
-        secureSocket?.destroy();
-        socket?.destroy();
-      } catch (_) {}
-      return -1;
+      return false;
     }
   }
 
@@ -106,75 +66,68 @@ class ConfigTester {
     List<String> rawConfigs, {
     required FlutterV2ray v2rayEngine,
     required Function(int checked, int total, int stable) onProgress,
-    int maxPoolToScan = 600,
+    required Function(TestedConfig found) onServerFound,
   }) async {
-    final List<TestedConfig> verifiedList = [];
-    final List<String> aliveCandidates = [];
-
+    final List<TestedConfig> verified = [];
     final prioritized = [
       ...rawConfigs.where((c) => c.contains('reality')),
       ...rawConfigs.where((c) =>
           (c.startsWith('vless://') || c.startsWith('trojan://')) &&
           !c.contains('reality')),
-      ...rawConfigs.where((c) =>
-          !c.startsWith('vless://') && !c.startsWith('trojan://')),
+      ...rawConfigs.where(
+          (c) => !c.startsWith('vless://') && !c.startsWith('trojan://')),
     ];
 
-    final pool = prioritized.take(maxPoolToScan).toList();
-    int checkedCount = 0;
+    final Map<String, int> seen = {};
+    final List<String> pool = [];
+    for (final link in prioritized) {
+      final hp = _hostPort(link);
+      if (hp.isEmpty || (seen[hp] ?? 0) >= 2) continue;
+      seen[hp] = (seen[hp] ?? 0) + 1;
+      pool.add(link);
+      if (pool.length >= 300) break;
+    }
 
-    // مرحله ۱: غربالگری موازی ۶۰۰ کانفیگ در چند ثانیه
-    const int batchSize = 30;
-    for (int i = 0; i < pool.length; i += batchSize) {
-      final end = (i + batchSize > pool.length) ? pool.length : i + batchSize;
-      final batch = pool.sublist(i, end);
-
-      await Future.wait(batch.map((link) async {
-        final ping = await _fastSocketCheck(link);
-        if (ping > 0) {
-          aliveCandidates.add(link);
-        }
-        checkedCount++;
+    final List<String> alive = [];
+    for (int i = 0; i < pool.length; i += 50) {
+      final end = (i + 50 > pool.length) ? pool.length : i + 50;
+      await Future.wait(pool.sublist(i, end).map((link) async {
+        if (await _tcpOk(_hostPort(link))) alive.add(link);
       }));
-
-      onProgress(checkedCount, pool.length, aliveCandidates.length);
-      if (aliveCandidates.length >= 25) break;
+      onProgress(end, pool.length, verified.length);
+      if (alive.length >= 90) break;
     }
 
-    // مرحله ۲: تست واقعی عبور ترافیک با هسته Xray روی ۲۵ سرور زنده (با مهلت ۷ ثانیه)
-    final topCandidates = aliveCandidates.take(25).toList();
-    for (int i = 0; i < topCandidates.length; i++) {
-      final configLink = topCandidates[i];
-      try {
-        final parser = FlutterV2ray.parseFromURL(configLink);
-        final jsonConfig = parser.getFullConfiguration();
-
-        final realDelay = await v2rayEngine
-            .getServerDelay(
-              config: jsonConfig,
-              url: 'http://connectivitycheck.gstatic.com/generate_204',
-            )
-            .timeout(const Duration(milliseconds: 7000), onTimeout: () => -1);
-
-        if (realDelay > 0 && realDelay < 7000) {
-          final proto = _extractProtocol(configLink);
-          final remark = _extractRemark(configLink, proto);
-          verifiedList.add(TestedConfig(
-            rawConfig: configLink,
-            protocol: proto,
-            remark: remark,
-            avgPingMs: realDelay,
-            jitterMs: 0,
-            tlsVerified: true,
-          ));
-        }
-      } catch (_) {}
-
-      onProgress(pool.length, pool.length, verifiedList.length);
-      if (verifiedList.length >= 12) break;
+    final targets = alive.take(90).toList();
+    for (int i = 0; i < targets.length; i += 8) {
+      final end = (i + 8 > targets.length) ? targets.length : i + 8;
+      await Future.wait(targets.sublist(i, end).map((link) async {
+        try {
+          final cfg = FlutterV2ray.parseFromURL(link).getFullConfiguration();
+          final ms = await v2rayEngine
+              .getServerDelay(
+                  config: cfg, url: 'http://cp.cloudflare.com/generate_204')
+              .timeout(const Duration(milliseconds: 4500), onTimeout: () => -1);
+          if (ms > 0 && ms < 4500) {
+            final proto = link.split('://').first.toUpperCase();
+            final item = TestedConfig(
+              rawConfig: link,
+              protocol: proto,
+              remark: _extractRemark(link, proto),
+              avgPingMs: ms,
+              jitterMs: 0,
+              tlsVerified: true,
+            );
+            verified.add(item);
+            onServerFound(item);
+          }
+        } catch (_) {}
+      }));
+      onProgress(end, targets.length, verified.length);
+      if (verified.length >= 15) break;
     }
 
-    verifiedList.sort((a, b) => a.avgPingMs.compareTo(b.avgPingMs));
-    return verifiedList;
+    verified.sort((a, b) => a.avgPingMs.compareTo(b.avgPingMs));
+    return verified;
   }
 }
