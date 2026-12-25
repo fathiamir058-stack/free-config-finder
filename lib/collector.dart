@@ -10,30 +10,25 @@ class ConfigCollector {
   static int activeSourcesUsed = 0;
 
   static final List<String> _sourcePool = [
+    'https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/vless',
+    'https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/trojan',
+    'https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub',
     'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mci/sub_1.txt',
-    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mtn/sub_1.txt',
-    'https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/reality',
-    'https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/vless',
-    'https://raw.githubusercontent.com/soroushmirzaei/telegram-configs-collector/main/protocols/trojan',
-    'https://raw.githubusercontent.com/yebekhe/TVC/main/subscriptions/xray/normal/reality',
-    'https://raw.githubusercontent.com/yebekhe/TVC/main/subscriptions/xray/normal/vless',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mtn/sub_2.txt',
     'https://raw.githubusercontent.com/barry-far/V2ray-Config/main/Splitted-By-Protocol/vless.txt',
     'https://raw.githubusercontent.com/barry-far/V2ray-Config/main/Splitted-By-Protocol/trojan.txt',
-    'https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/vless.txt',
-    'https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/splitted/vless.txt',
-    'https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/vless',
   ];
 
   static Future<String> _fastFetch(String url) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 3)
+      ..connectionTimeout = const Duration(milliseconds: 2500)
       ..badCertificateCallback = (_, __, ___) => true;
     try {
-      final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 3));
+      final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(milliseconds: 2500));
       req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
-      final res = await req.close().timeout(const Duration(seconds: 3));
+      final res = await req.close().timeout(const Duration(milliseconds: 2500));
       if (res.statusCode != 200) return '';
-      final bytes = await res.fold<List<int>>([], (a, b) => a..addAll(b)).timeout(const Duration(seconds: 3));
+      final bytes = await res.fold<List<int>>([], (a, b) => a..addAll(b)).timeout(const Duration(milliseconds: 2500));
       return utf8.decode(bytes, allowMalformed: true);
     } catch (_) {
       return '';
@@ -42,7 +37,7 @@ class ConfigCollector {
     }
   }
 
-  static List<String> _extractLinks(String raw) {
+  static List<String> _extractLinks(String raw, int limit) {
     var text = raw.trim();
     if (text.isEmpty) return [];
     if (!text.contains('://')) {
@@ -51,11 +46,13 @@ class ConfigCollector {
         text = utf8.decode(base64Decode(norm), allowMalformed: true);
       } catch (_) {}
     }
-    return text
+    final list = text
         .split(RegExp(r'[\r\n]+'))
         .map((e) => e.trim())
         .where((e) => e.startsWith('vless://') || e.startsWith('trojan://') || e.startsWith('vmess://') || e.startsWith('ss://'))
         .toList();
+    list.shuffle(Random());
+    return limit > 0 ? list.take(limit).toList() : list;
   }
 
   static Future<List<String>> fetchAllConfigs({
@@ -65,8 +62,8 @@ class ConfigCollector {
     totalScannedRaw = 0;
     blockedBySecurity = 0;
 
-    final pool = List<String>.from(_sourcePool)..shuffle(Random());
-    final targets = <String>{...customSources, ...pool.take(10)}.toList();
+    final customSet = customSources.toSet();
+    final targets = <String>{...customSet, ..._sourcePool}.toList();
     activeSourcesUsed = targets.length;
 
     final results = await Future.wait(targets.map((url) async {
@@ -75,7 +72,8 @@ class ConfigCollector {
         final mirror = url.replaceFirst('https://raw.githubusercontent.com/', 'https://raw.gitmirror.com/');
         body = await _fastFetch(mirror);
       }
-      return _extractLinks(body);
+      final limit = customSet.contains(url) ? 0 : 40;
+      return _extractLinks(body, limit);
     }));
 
     for (final list in results) {
@@ -88,6 +86,7 @@ class ConfigCollector {
         }
       }
     }
-    return safeUnique.toList();
+    final out = safeUnique.toList()..shuffle(Random());
+    return out;
   }
 }

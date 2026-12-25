@@ -52,18 +52,17 @@ class ConfigTester {
 
   static int _score(String link) {
     final l = link.toLowerCase();
-    if (l.contains('reality')) return 3;
-    if ((l.startsWith('vless://') || l.startsWith('trojan://')) &&
-        (l.contains('ws') || l.contains('grpc') || l.contains(':443') || l.contains(':8443') || l.contains(':2053') || l.contains(':2083'))) {
-      return 2;
-    }
-    return 1;
+    int s = 1;
+    if (l.contains('ws') || l.contains('grpc') || l.contains('xhttp')) s += 2;
+    if (l.contains(':443') || l.contains(':8443') || l.contains(':2053') || l.contains(':2083')) s += 1;
+    if (l.contains('reality')) s += 1;
+    return s;
   }
 
   static Future<bool> _tcpOk(String hp) async {
     try {
       final p = hp.split(':');
-      final s = await Socket.connect(p[0], int.parse(p[1]), timeout: const Duration(milliseconds: 750));
+      final s = await Socket.connect(p[0], int.parse(p[1]), timeout: const Duration(milliseconds: 650));
       s.destroy();
       return true;
     } catch (_) {
@@ -87,7 +86,7 @@ class ConfigTester {
       if (hp.isEmpty || (seen[hp] ?? 0) >= 2) continue;
       seen[hp] = (seen[hp] ?? 0) + 1;
       pool.add(link);
-      if (pool.length >= 240) break;
+      if (pool.length >= 180) break;
     }
 
     final List<String> alive = [];
@@ -97,21 +96,25 @@ class ConfigTester {
         if (await _tcpOk(_hostPort(link))) alive.add(link);
       }));
       onProgress(end, pool.length, verified.length);
-      if (alive.length >= 60) break;
+      if (alive.length >= 45) break;
     }
 
+    const testUrl = 'https://www.gstatic.com/generate_204';
+    final sw = Stopwatch()..start();
+
     for (int i = 0; i < alive.length; i++) {
+      if (sw.elapsedMilliseconds > 20000 || verified.length >= 8) break;
       final link = alive[i];
       try {
         final cfg = FlutterV2ray.parseFromURL(link).getFullConfiguration();
         final ms1 = await v2rayEngine
-            .getServerDelay(config: cfg, url: 'http://cp.cloudflare.com/generate_204')
-            .timeout(const Duration(milliseconds: 3500), onTimeout: () => -1);
-        if (ms1 > 0 && ms1 < 3500) {
+            .getServerDelay(config: cfg, url: testUrl)
+            .timeout(const Duration(milliseconds: 2200), onTimeout: () => -1);
+        if (ms1 > 0 && ms1 < 2200) {
           final ms2 = await v2rayEngine
-              .getServerDelay(config: cfg, url: 'http://cp.cloudflare.com/generate_204')
-              .timeout(const Duration(milliseconds: 3000), onTimeout: () => -1);
-          if (ms2 > 0 && ms2 < 3500) {
+              .getServerDelay(config: cfg, url: testUrl)
+              .timeout(const Duration(milliseconds: 2000), onTimeout: () => -1);
+          if (ms2 > 0 && ms2 < 2000) {
             final proto = link.split('://').first.toUpperCase();
             final item = TestedConfig(
               rawConfig: link,
@@ -127,7 +130,6 @@ class ConfigTester {
         }
       } catch (_) {}
       onProgress(i + 1, alive.length, verified.length);
-      if (verified.length >= 6) break;
     }
 
     verified.sort((a, b) => a.avgPingMs.compareTo(b.avgPingMs));

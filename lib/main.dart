@@ -101,7 +101,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<bool> _isAlive() async {
     try {
       final ms = await _v2ray
-          .getConnectedServerDelay(url: 'http://cp.cloudflare.com/generate_204')
+          .getConnectedServerDelay(url: 'https://www.gstatic.com/generate_204')
           .timeout(const Duration(seconds: 5), onTimeout: () => -1);
       return ms > 0;
     } catch (_) {
