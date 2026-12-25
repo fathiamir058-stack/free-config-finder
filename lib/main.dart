@@ -6,6 +6,7 @@ import 'package:flutter_v2ray/flutter_v2ray.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'collector.dart';
 import 'tester.dart';
+import 'config_optimizer.dart';
 import 'warp_generator.dart';
 
 void main() => runApp(const MyApp());
@@ -101,7 +102,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<bool> _isAlive() async {
     try {
       final ms = await _v2ray
-          .getConnectedServerDelay(url: 'https://www.gstatic.com/generate_204')
+          .getConnectedServerDelay(url: 'https://speed.cloudflare.com/__down?bytes=10240')
           .timeout(const Duration(seconds: 5), onTimeout: () => -1);
       return ms > 0;
     } catch (_) {
@@ -129,10 +130,12 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted) {
         setState(() => _statusText = 'در حال اتصال به ${target.remark}...');
       }
-      final parser = FlutterV2ray.parseFromURL(target.rawConfig);
+      final cfgJson = target.optimizedConfigJson.isNotEmpty
+          ? target.optimizedConfigJson
+          : ConfigOptimizer.optimizeConfig(target.rawConfig);
       await _v2ray.startV2Ray(
         remark: target.remark,
-        config: parser.getFullConfiguration(),
+        config: cfgJson,
         proxyOnly: false,
       );
       _activeRaw = target.rawConfig;
@@ -404,7 +407,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Config Finder v8.6'),
+        title: const Text('جاویدان'),
         backgroundColor: const Color(0xFF1E1E1E),
         actions: [
           if (_allStableConfigs.isNotEmpty) ...[
@@ -577,7 +580,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                             fontSize: 13.5, fontWeight: FontWeight.bold)),
-                    subtitle: Text('${item.protocol} • رتبه #${index + 1}',
+                    subtitle: Text(item.speedKbps > 0 ? '${item.protocol} • ${item.speedKbps} KB/s • #${index + 1}' : '${item.protocol} • رتبه #${index + 1}',
                         style: const TextStyle(
                             fontSize: 11.5, color: Colors.white54)),
                     trailing: Row(
