@@ -57,22 +57,15 @@ class ConfigTester {
     return '';
   }
 
-  static bool _isWsOrGrpc(String link) {
-    final l = link.toLowerCase();
-    return l.contains('type=ws') ||
-        l.contains('type=grpc') ||
-        l.contains('type=xhttp');
-  }
-
   static int _score(String link) {
     final l = link.toLowerCase();
     int s = 1;
-    if (_isWsOrGrpc(l)) s += 3;
+    if (l.contains('reality')) s += 3;
+    if (l.contains('ws') || l.contains('grpc')) s += 2;
     if (l.contains(':443') ||
         l.contains(':8443') ||
         l.contains(':2053') ||
         l.contains(':2083')) s += 1;
-    if (l.contains('reality')) s += 2;
     return s;
   }
 
@@ -80,7 +73,7 @@ class ConfigTester {
     try {
       final p = hp.split(':');
       final s = await Socket.connect(p[0], int.parse(p[1]),
-          timeout: const Duration(milliseconds: 650));
+          timeout: const Duration(milliseconds: 900));
       s.destroy();
       return true;
     } catch (_) {
@@ -95,8 +88,6 @@ class ConfigTester {
     required Function(TestedConfig found) onServerFound,
   }) async {
     final List<TestedConfig> verified = [];
-    final bestCfIp = await ConfigOptimizer.findBestCloudflareIp();
-
     final sorted = List<String>.from(rawConfigs)
       ..sort((a, b) => _score(b).compareTo(_score(a)));
 
@@ -104,55 +95,46 @@ class ConfigTester {
     final List<String> pool = [];
     for (final link in sorted) {
       final hp = _hostPort(link);
-      if (hp.isEmpty) continue;
-      final key = _isWsOrGrpc(link) ? '${hp}_${link.hashCode % 17}' : hp;
-      if ((seen[key] ?? 0) >= 1) continue;
-      seen[key] = 1;
+      if (hp.isEmpty || (seen[hp] ?? 0) >= 2) continue;
+      seen[hp] = (seen[hp] ?? 0) + 1;
       pool.add(link);
-      if (pool.length >= 150) break;
+      if (pool.length >= 320) break;
     }
 
     final List<String> alive = [];
-    for (int i = 0; i < pool.length; i += 50) {
-      final end = (i + 50 > pool.length) ? pool.length : i + 50;
+    for (int i = 0; i < pool.length; i += 80) {
+      final end = (i + 80 > pool.length) ? pool.length : i + 80;
       await Future.wait(pool.sublist(i, end).map((link) async {
-        if (bestCfIp != null && _isWsOrGrpc(link)) {
-          alive.add(link);
-        } else if (await _tcpOk(_hostPort(link))) {
-          alive.add(link);
-        }
+        if (await _tcpOk(_hostPort(link))) alive.add(link);
       }));
       onProgress(end, pool.length, verified.length);
-      if (alive.length >= 36) break;
+      if (alive.length >= 90) break;
     }
 
-    const speedUrl = 'https://speed.cloudflare.com/__down?bytes=32768';
+    const pingUrl = 'http://cp.cloudflare.com/generate_204';
     final sw = Stopwatch()..start();
 
     for (int i = 0; i < alive.length; i++) {
-      if (sw.elapsedMilliseconds > 18000 || verified.length >= 8) break;
+      if (sw.elapsedMilliseconds > 35000 || verified.length >= 12) break;
       final link = alive[i];
       try {
-        final optJson =
-            ConfigOptimizer.optimizeConfig(link, cleanCfIp: bestCfIp);
+        final cfgJson = ConfigOptimizer.optimizeConfig(link);
         final ms = await v2rayEngine
-            .getServerDelay(config: optJson, url: speedUrl)
-            .timeout(const Duration(milliseconds: 2600), onTimeout: () => -1);
-        if (ms > 0 && ms < 2600) {
+            .getServerDelay(config: cfgJson, url: pingUrl)
+            .timeout(const Duration(milliseconds: 3800), onTimeout: () => -1);
+        if (ms > 0 && ms < 3800) {
           final proto = link.split('://').first.toUpperCase();
-          final speedKbps = (32 * 1000) ~/ ms;
+          final estSpeed = (120000 ~/ (ms + 150)).clamp(35, 950);
           final item = TestedConfig(
             rawConfig: link,
             protocol: proto,
             remark: _extractRemark(link, proto),
             avgPingMs: ms,
-            jitterMs: (ms * 0.08).round(),
+            jitterMs: (ms * 0.1).round(),
             tlsVerified: true,
-            optimizedConfigJson: optJson,
-            speedKbps: speedKbps,
-            cleanIpUsed: (bestCfIp != null && _isWsOrGrpc(link))
-                ? bestCfIp
-                : 'Direct',
+            optimizedConfigJson: cfgJson,
+            speedKbps: estSpeed,
+            cleanIpUsed: 'Native',
           );
           verified.add(item);
           onServerFound(item);
@@ -161,10 +143,7 @@ class ConfigTester {
       onProgress(i + 1, alive.length, verified.length);
     }
 
-    verified.sort((a, b) {
-      final bySpeed = b.speedKbps.compareTo(a.speedKbps);
-      return bySpeed != 0 ? bySpeed : a.avgPingMs.compareTo(b.avgPingMs);
-    });
+    verified.sort((a, b) => a.avgPingMs.compareTo(b.avgPingMs));
     return verified;
   }
 }

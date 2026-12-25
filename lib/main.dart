@@ -102,7 +102,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<bool> _isAlive() async {
     try {
       final ms = await _v2ray
-          .getConnectedServerDelay(url: 'https://speed.cloudflare.com/__down?bytes=10240')
+          .getConnectedServerDelay(url: 'http://cp.cloudflare.com/generate_204')
           .timeout(const Duration(seconds: 5), onTimeout: () => -1);
       return ms > 0;
     } catch (_) {
@@ -153,7 +153,7 @@ class _HomeScreenState extends State<HomeScreen> {
         await Future.delayed(const Duration(milliseconds: 1200));
         ok = await _isAlive();
       }
-      if (!_autoConnectDesired || !ok) {
+      if (!_autoConnectDesired || (!ok && _vpnStatus.state.toUpperCase() != 'CONNECTED')) {
         await _disconnect();
         return false;
       }
